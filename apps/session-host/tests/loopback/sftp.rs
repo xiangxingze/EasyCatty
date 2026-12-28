@@ -15,6 +15,7 @@ pub struct Sandbox {
     pub root: PathBuf,
     pub listed: bool,
     pub file: Option<fs::File>,
+    pub cut: Option<std::sync::Arc<std::net::TcpStream>>,
 }
 
 fn ok(id: u32) -> Status {
@@ -76,6 +77,9 @@ impl russh_sftp::server::Handler for Sandbox {
         {
             return Err(StatusCode::PermissionDenied);
         }
+        if path.starts_with("/denied/") {
+            return Err(StatusCode::PermissionDenied);
+        }
         let opts: fs::OpenOptions = flags.into();
         self.file = Some(
             opts.open(self.path(&path)?)
@@ -89,10 +93,13 @@ impl russh_sftp::server::Handler for Sandbox {
     async fn read(
         &mut self,
         id: u32,
-        _: SftpHandle,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusCode> {
+        if handle.as_bytes().starts_with(b"/slow/") {
+            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        }
         let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
         f.seek(SeekFrom::Start(offset))
             .map_err(|_| StatusCode::Failure)?;
@@ -107,10 +114,27 @@ impl russh_sftp::server::Handler for Sandbox {
     async fn write(
         &mut self,
         id: u32,
-        _: SftpHandle,
+        handle: SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
+        if handle.as_bytes().starts_with(b"/slow/") {
+            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        }
+        if offset >= 65536 && handle.as_bytes().starts_with(b"/full/") {
+            return Ok(Status {
+                status_code: StatusCode::Failure,
+                error_message: "No space left on device".into(),
+                ..ok(id)
+            });
+        }
+        if offset >= 65536
+            && handle.as_bytes().starts_with(b"/cut/")
+            && let Some(stream) = &self.cut
+        {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return Err(StatusCode::ConnectionLost);
+        }
         let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
         f.seek(SeekFrom::Start(offset))
             .map_err(|_| StatusCode::Failure)?;

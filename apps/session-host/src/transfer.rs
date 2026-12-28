@@ -124,13 +124,20 @@ impl Queue {
                 }
                 t.state = State::Running;
             }
-            let result = run(link, &plan, overwrite, &job).await;
+            let result = run(&link, &plan, overwrite, &job).await;
             let mut t = job.lock().unwrap();
             t.state = if t.state == State::Canceling {
                 State::Failed(Problem::Canceled)
             } else {
                 match result {
                     Ok(()) => State::Done,
+                    // SFTP can report a generic I/O error or short read when
+                    // its enclosing SSH connection has already gone away.
+                    Err(Problem::Io | Problem::Changed | Problem::Unavailable)
+                        if link.is_closed() =>
+                    {
+                        State::Failed(Problem::Disconnected)
+                    }
                     Err(e) => State::Failed(e),
                 }
             };
@@ -228,7 +235,7 @@ async fn remote_stat(sftp: &SftpSession, path: &str) -> Result<Option<(u64, Opti
     }
 }
 
-async fn run(link: Transport, plan: &Plan, overwrite: bool, job: &Job) -> Result<()> {
+async fn run(link: &Transport, plan: &Plan, overwrite: bool, job: &Job) -> Result<()> {
     let dir = plan.local.clone();
     tokio::task::spawn_blocking(move || local_folder(&dir).map(|_| ()))
         .await

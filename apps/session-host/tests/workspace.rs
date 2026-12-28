@@ -1,4 +1,8 @@
 //! Ten isolated SSH transports. The server only echoes fixed markers, never executes input.
+#[path = "loopback/faults.rs"]
+mod faults;
+#[path = "loopback/large.rs"]
+mod large;
 #[path = "loopback/sftp.rs"]
 mod sftp;
 use protocol::{Connection, Credential, Input, Request, Target, Update, pipe, receive, send};
@@ -28,6 +32,7 @@ struct Echo {
     received: Arc<Mutex<Vec<String>>>,
     root: std::path::PathBuf,
     shell: Option<ChannelId>,
+    cut: Option<Arc<std::net::TcpStream>>,
     channels: std::collections::HashMap<ChannelId, Channel<server::Msg>>,
 }
 impl server::Handler for Echo {
@@ -72,6 +77,7 @@ impl server::Handler for Echo {
                 root: self.root.clone(),
                 listed: false,
                 file: None,
+                cut: self.cut.clone(),
             },
         )
         .await;
@@ -139,7 +145,7 @@ async fn main() {
         return peer(pid).await;
     }
     timeout(
-        Duration::from_secs(65),
+        Duration::from_secs(if arg == "--large" { 1200 } else { 65 }),
         run(arg == "--gui" || arg == "--paste", arg == "--paste"),
     )
     .await
@@ -147,6 +153,8 @@ async fn main() {
 }
 
 async fn run(gui: bool, paste: bool) {
+    let large = env::args().any(|a| a == "--large");
+    let faults = env::args().any(|a| a == "--faults");
     let me = env::current_exe().unwrap();
     let tmp = tempfile::tempdir_in(me.parent().unwrap()).unwrap();
     let dir = tmp.path();
@@ -174,6 +182,8 @@ async fn run(gui: bool, paste: bool) {
                 "no"
             },
         )
+        .env("EC_FAULTS", if faults { "yes" } else { "no" })
+        .env("EC_LARGE", if large { "yes" } else { "no" })
         .env("EC_PIN", pin)
         .env("EC_PORT", listener.local_addr().unwrap().port().to_string())
         .env("EC_FIXTURE", &secret)
@@ -189,8 +199,16 @@ async fn run(gui: bool, paste: bool) {
         let root = dir.join(format!("remote-{id}"));
         fs::create_dir(&root).unwrap();
         fs::write(root.join(format!("文件 {id}.txt")), b"123").unwrap();
+        let (socket, cut) = if faults && id == COUNT {
+            let stream = socket.into_std().unwrap();
+            let cut = Arc::new(stream.try_clone().unwrap());
+            (tokio::net::TcpStream::from_std(stream).unwrap(), Some(cut))
+        } else {
+            (socket, None)
+        };
         let echo = Echo {
             root,
+            cut,
             shell: None,
             channels: Default::default(),
             id,
@@ -237,6 +255,7 @@ async fn run(gui: bool, paste: bool) {
             .await
             .unwrap();
     }
+    drop(child.stdin.take());
     assert!(child.wait().await.unwrap().success());
     for (id, received, server) in servers {
         let _ = timeout(Duration::from_secs(4), server)
@@ -247,7 +266,13 @@ async fn run(gui: bool, paste: bool) {
         if paste && id == COUNT {
             expected.push("single-line".into());
         }
-        if !gui && id != 4 {
+        if large && id == 3 {
+            expected.push("during-upload".into());
+        }
+        if faults && id == 9 {
+            expected.push("after-cut".into());
+        }
+        if !faults && !large && !gui && id != 4 {
             expected.push(if id == 7 {
                 "disconnect".to_string()
             } else {
@@ -255,6 +280,18 @@ async fn run(gui: bool, paste: bool) {
             });
         }
         assert_eq!(*received.lock().unwrap(), expected);
+    }
+    if faults {
+        assert!(dir.join("faults-verified").is_file());
+        println!(
+            "PASS: canceled both ways, retried, tested denied, full and TCP cut; originals intact"
+        );
+    }
+    if large {
+        assert!(dir.join("large-verified").is_file());
+        println!(
+            "PASS: 1 GiB each way, byte equality, switched tab and replaced desktop during upload"
+        );
     }
     if env::args().any(|a| a == "--transfer") {
         assert!(dir.join("transfer-verified").is_file());
@@ -349,7 +386,13 @@ async fn peer(pid: u32) {
             "roundtrip: 50 samples, median={} us p95={} us max={} us",
             times[24], times[47], times[49]
         );
+        if env::var("EC_LARGE").unwrap() == "yes" {
+            large::start(&mut p).await;
+        }
         return;
+    }
+    if env::var("EC_LARGE").unwrap() == "yes" {
+        return large::finish(&mut p, first).await;
     }
     let Update::Layout(tabs, Some(COUNT)) = first else {
         panic!("layout not restored")
@@ -362,6 +405,9 @@ async fn peer(pid: u32) {
     assert!(
         matches!(receive(&mut p).await.unwrap(),Update::Frame(COUNT,f) if f.lines[0]=="tab-10-4")
     );
+    if env::var("EC_FAULTS").unwrap() == "yes" {
+        return faults::run(&mut p).await;
+    }
     if env::var("EC_TRANSFER").unwrap() == "yes" {
         roundtrip(&mut p).await;
     }

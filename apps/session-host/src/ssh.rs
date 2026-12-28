@@ -160,6 +160,10 @@ fn unlock(path: String, passphrase: String) -> Result<PrivateKey, Failure> {
 pub struct Transport(std::sync::Weak<client::Handle<ServerPin>>);
 
 impl Transport {
+    pub fn is_closed(&self) -> bool {
+        self.0.upgrade().is_none_or(|h| h.is_closed())
+    }
+
     pub async fn sftp(&self) -> Result<russh_sftp::client::SftpSession, protocol::files::Problem> {
         use protocol::files::Problem;
         let link = self.0.upgrade().ok_or(Problem::Disconnected)?;
