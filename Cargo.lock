@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
@@ -5213,7 +5213,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -6414,7 +6414,7 @@ dependencies = [
 
 [[package]]
 name = "session-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

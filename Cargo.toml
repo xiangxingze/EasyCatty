@@ -3,7 +3,7 @@ members = ["apps/desktop", "apps/session-host", "apps/installer", "crates/protoc
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
@@ -12,3 +12,6 @@ protocol = { path = "crates/protocol" }
 anyhow = "1"
 tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time", "process"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[profile.release]
+strip = "symbols"

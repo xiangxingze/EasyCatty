@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 protocol.workspace = true
 anyhow.workspace = true
 tokio = { workspace = true, features = ["fs"] }
@@ -26,4 +26,8 @@ harness = false
 
 [[test]]
 name = "workspace"
+harness = false
+
+[[test]]
+name = "soak"
 harness = false
