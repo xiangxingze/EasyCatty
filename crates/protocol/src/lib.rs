@@ -1,0 +1,200 @@
+//! One UI per host. Reattaching sends the latest screen, never a transcript of inputs.
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+#[cfg(windows)]
+pub mod pipe;
+
+const VERSION: u8 = 1;
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Size {
+    pub const INITIAL: Self = Self {
+        cols: 100,
+        rows: 30,
+    };
+
+    pub fn bounded(self) -> Self {
+        Self {
+            cols: self.cols.clamp(12, 320),
+            rows: self.rows.clamp(4, 120),
+        }
+    }
+}
+
+// Do not derive Debug: a message may carry credentials or terminal contents.
+#[derive(Serialize, Deserialize)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub pin: String,
+}
+
+impl Target {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.host.is_empty()
+            || self.host.len() > 255
+            || self.host.contains(['@', '/', '\\'])
+            || self
+                .host
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("请填写主机名或 IP 地址，不要包含用户名或协议。");
+        }
+        if self.port == 0 {
+            return Err("端口必须在 1 到 65535 之间。");
+        }
+        if self.user.trim().is_empty()
+            || self.user.len() > 256
+            || self.user.chars().any(char::is_control)
+        {
+            return Err("请填写有效的登录用户名。");
+        }
+        if !self.pin.strip_prefix("SHA256:").is_some_and(|s| {
+            s.len() == 43
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+        }) {
+            return Err("请输入从可信渠道取得的完整 SHA256 主机指纹。");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Request {
+    Demo,
+    Connect(Target),
+    Password(String),
+    Cancel,
+    Key(Input),
+    End,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Update {
+    Form(Option<Failure>),
+    Password,
+    Frame(Screen),
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Failure {
+    Invalid,
+    Untrusted,
+    Unreachable,
+    Timeout,
+    Rejected,
+    Shell,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub enum Input {
+    Text(String),
+    Resize(Size),
+    Arrow(Direction),
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub enum Direction {
+    Up,
+    Down,
+    Right,
+    Left,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Screen {
+    pub size: Size,
+    pub cursor: Option<(u16, u16)>,
+    pub lines: Vec<String>,
+    pub demo: bool,
+}
+
+pub async fn send<W: AsyncWrite + Unpin, T: Serialize>(out: &mut W, value: &T) -> io::Result<()> {
+    let body = rmp_serde::to_vec_named(value).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    out.write_u8(VERSION).await?;
+    out.write_u32(body.len() as u32).await?;
+    out.write_all(&body).await?;
+    out.flush().await
+}
+
+pub async fn receive<T: DeserializeOwned>(input: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
+    if input.read_u8().await? != VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incompatible protocol",
+        ));
+    }
+    let len = input.read_u32().await? as usize;
+    if !(1..=MAX_FRAME).contains(&len) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid length"));
+    }
+    let mut body = vec![0; len];
+    input.read_exact(&mut body).await?;
+    rmp_serde::from_slice(&body).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_targets_without_connecting() {
+        let mut target = Target {
+            host: "example.invalid".into(),
+            user: "demo".into(),
+            port: 22,
+            pin: format!("SHA256:{}", "A".repeat(43)),
+        };
+        assert!(target.validate().is_ok());
+        target.port = 0;
+        assert!(target.validate().is_err());
+        target.port = 22;
+        target.pin.clear();
+        assert!(target.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn preserves_message_boundaries() {
+        let mut bytes = Vec::new();
+        let text = Input::Text("测试\r".into());
+        send(&mut bytes, &text).await.unwrap();
+        send(&mut bytes, &Input::Resize(Size::INITIAL))
+            .await
+            .unwrap();
+        let mut src = bytes.as_slice();
+        assert_eq!(receive::<Input>(&mut src).await.unwrap(), text);
+        assert_eq!(
+            receive::<Input>(&mut src).await.unwrap(),
+            Input::Resize(Size::INITIAL)
+        );
+        assert!(src.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejects_unknown_version_and_oversized_or_truncated_frames() {
+        for mut data in [
+            &[0u8][..],
+            &[VERSION, 255, 255, 255, 255],
+            &[VERSION, 0, 0, 0, 5, 1],
+        ] {
+            assert!(receive::<Input>(&mut data).await.is_err());
+        }
+    }
+}

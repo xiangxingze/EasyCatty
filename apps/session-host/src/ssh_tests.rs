@@ -1,0 +1,114 @@
+//! In-memory SSH peer. No TCP listener, credentials, shell process or test machine.
+use super::*;
+use russh::{
+    ChannelId, Pty,
+    keys::{Algorithm, PrivateKey},
+    server,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Echo(Arc<AtomicUsize>);
+impl server::Handler for Echo {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(server::Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        cols: u32,
+        rows: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!(cols, u32::from(Size::INITIAL.cols));
+        assert_eq!(rows, u32::from(Size::INITIAL.rows));
+        session.channel_success(id)
+    }
+
+    async fn shell_request(
+        &mut self,
+        id: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)
+    }
+
+    async fn data(
+        &mut self,
+        id: ChannelId,
+        bytes: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.data(id, bytes.to_vec())
+    }
+}
+
+async fn handshake(trusted: bool, auth: Arc<AtomicUsize>) -> Result<Verified, russh::Error> {
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let pin = if trusted {
+        key.public_key().fingerprint(HashAlg::Sha256).to_string()
+    } else {
+        format!("SHA256:{}", "A".repeat(43))
+    };
+    let mut config = server::Config::default();
+    config.keys.push(key);
+    let (local, peer) = tokio::io::duplex(65536);
+    tokio::spawn(async move {
+        if let Ok(session) = server::run_stream(Arc::new(config), peer, Echo(auth)).await {
+            let _ = session.await;
+        }
+    });
+    let connection =
+        client::connect_stream(Arc::new(client::Config::default()), local, ServerPin(pin)).await?;
+    Ok(Verified {
+        connection,
+        user: "fixture".into(),
+    })
+}
+
+#[tokio::test]
+async fn pin_mismatch_stops_before_authentication() {
+    let auth = Arc::new(AtomicUsize::new(0));
+    let result = timeout(Duration::from_secs(8), handshake(false, auth.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(russh::Error::UnknownKey)));
+    assert_eq!(auth.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn pinned_ssh_opens_one_pty_and_echoes_utf8() {
+    let auth = Arc::new(AtomicUsize::new(0));
+    timeout(Duration::from_secs(8), async {
+        let verified = handshake(true, auth.clone()).await.unwrap();
+        let mut session = verified
+            .login("fixture".into())
+            .await
+            .unwrap_or_else(|_| panic!("login failed"));
+        session.channel.data_bytes("测试".as_bytes()).await.unwrap();
+        let Some(ChannelMsg::Data { data }) = session.channel.wait().await else {
+            panic!("no echo")
+        };
+        assert_eq!(&data[..], "测试".as_bytes());
+        assert_eq!(auth.load(Ordering::Relaxed), 1);
+    })
+    .await
+    .unwrap();
+}

@@ -1,0 +1,272 @@
+use super::*;
+use protocol::{Direction, Input as Key};
+use std::ops::Range;
+
+const CELL: f32 = 9.;
+const LINE: f32 = 21.;
+const HEADER: f32 = 56.;
+const PAD: f32 = 16.;
+
+fn special_key(key: &Keystroke) -> Option<Key> {
+    if key.modifiers.platform || key.modifiers.alt {
+        return None;
+    }
+    if key.modifiers.control {
+        let bytes = key.key.as_bytes();
+        if bytes.len() == 1 && bytes[0].is_ascii_alphabetic() {
+            return Some(Key::Text(((bytes[0] & 0x1f) as char).to_string()));
+        }
+        return None;
+    }
+    let text = match key.key.as_str() {
+        "up" => return Some(Key::Arrow(Direction::Up)),
+        "down" => return Some(Key::Arrow(Direction::Down)),
+        "left" => return Some(Key::Arrow(Direction::Left)),
+        "right" => return Some(Key::Arrow(Direction::Right)),
+        "enter" => "\r",
+        "escape" => "\x1b",
+        "tab" => "\t",
+        "backspace" => "\x7f",
+        "delete" => "\x1b[3~",
+        "home" => "\x1b[H",
+        "end" => "\x1b[F",
+        _ => return None, // Ordinary characters arrive via the platform input handler.
+    };
+    Some(Key::Text(text.into()))
+}
+
+impl EasyCatty {
+    fn input(&mut self, key: Key, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Terminal(_))
+            && self.requests.try_send(Request::Key(key)).is_err()
+        {
+            self.error = Some("输入未送达，队列已满或会话已断开。");
+            cx.notify();
+        }
+    }
+
+    fn point(&self, bounds: Bounds<Pixels>) -> Point<Pixels> {
+        let cursor = match &self.page {
+            Page::Terminal(frame) => frame.cursor.unwrap_or_default(),
+            _ => (0, 0),
+        };
+        bounds.origin
+            + point(
+                px(f32::from(cursor.0) * CELL),
+                px(f32::from(cursor.1) * LINE),
+            )
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Page::Terminal(frame) = &self.page else {
+            return;
+        };
+        for (i, line) in frame.lines.iter().enumerate() {
+            if !line.is_empty() {
+                let origin = bounds.origin + point(px(0.), px(i as f32 * LINE));
+                draw(line, origin, 0xdce6f1, window, cx);
+            }
+        }
+        let p = self.point(bounds);
+        if frame.cursor.is_some() {
+            window.paint_quad(fill(Bounds::new(p, size(px(2.), px(LINE))), rgb(0x5ee6be)));
+        }
+        if !self.composition.is_empty() {
+            draw(&self.composition, p, 0xffcc80, window, cx);
+        }
+    }
+
+    pub fn terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Page::Terminal(frame) = &self.page else {
+            unreachable!()
+        };
+        let viewport = window.viewport_size();
+        let size = protocol::Size {
+            cols: ((f32::from(viewport.width) - 2. * PAD) / CELL) as u16,
+            rows: ((f32::from(viewport.height) - HEADER - 2. * PAD) / LINE) as u16,
+        }
+        .bounded();
+        if self.last_size != Some(size)
+            && self
+                .requests
+                .try_send(Request::Key(Key::Resize(size)))
+                .is_ok()
+        {
+            self.last_size = Some(size);
+        }
+        let label = if frame.demo {
+            "离线演示 · 不执行命令"
+        } else {
+            "SSH · 已连接"
+        };
+        let focus = self.focus.clone();
+        let view = cx.entity();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x0b121d))
+            .text_color(rgb(0xdce6f1))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
+                if ui.composition.is_empty() {
+                    if let Some(key) = special_key(&event.keystroke) {
+                        cx.stop_propagation();
+                        ui.input(key, cx);
+                    }
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .bg(rgb(0x14202e))
+                    .h(px(HEADER))
+                    .child(div().text_color(rgb(0x5ee6be)).child(label))
+                    .child(
+                        div().text_sm().child(
+                            self.error
+                                .unwrap_or("关闭窗口保留会话，回到控制台按 Enter 接回"),
+                        ),
+                    )
+                    .child(
+                        Button::new("disconnect")
+                            .danger()
+                            .label("结束会话")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.submit(Request::End, "正在结束会话…", cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(PAD))
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ui, _, window, _| ui.focus.focus(window)),
+                    )
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, cx| {
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, view.clone()),
+                                    cx,
+                                );
+                                view.update(cx, |ui, cx| ui.paint(bounds, window, cx));
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+    }
+}
+
+fn draw(text: &str, origin: Point<Pixels>, color: u32, window: &mut Window, cx: &mut App) {
+    let run = TextRun {
+        len: text.len(),
+        font: font("Consolas"),
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped =
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), px(16.), &[run], Some(px(CELL)));
+    let _ = shaped.paint(origin, px(LINE), window, cx);
+}
+
+// Only committed text enters SSH. The IME has access to the local preedit, not the remote grid.
+impl EntityInputHandler for EasyCatty {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let utf16: Vec<u16> = self.composition.encode_utf16().collect();
+        String::from_utf16(utf16.get(range)?).ok()
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.composition.encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.composition.is_empty()).then(|| 0..self.composition.encode_utf16().count())
+    }
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composition.clear();
+        cx.notify();
+    }
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unmark_text(window, cx);
+        if !text.is_empty() {
+            self.input(Key::Text(text.to_owned()), cx);
+        }
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composition = text.to_owned();
+        cx.notify();
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(Bounds::new(self.point(bounds), size(px(CELL), px(LINE))))
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, Keystroke, special_key};
+    #[test]
+    fn regular_text_has_one_input_path_and_ctrl_c_is_interrupt() {
+        let mut k = Keystroke {
+            key: "c".into(),
+            ..Default::default()
+        };
+        assert!(special_key(&k).is_none());
+        k.modifiers.control = true;
+        assert_eq!(special_key(&k), Some(Key::Text("\x03".into())));
+    }
+}
