@@ -4,9 +4,9 @@ use std::ops::Range;
 
 gpui::actions!(terminal, [SendTab, FocusSearch]);
 
-const BAR: f32 = 44.;
-const HEADER: f32 = 56.;
-const PAD: f32 = 16.;
+const BAR: f32 = 38.;
+const HEADER: f32 = 44.;
+const PAD: f32 = 12.;
 
 fn special_key(key: &Keystroke) -> Option<Key> {
     if key.modifiers.platform || key.modifiers.alt {
@@ -73,40 +73,57 @@ impl EasyCatty {
         self.viewport(protocol::View::Find { text, older }, cx);
     }
     fn history_bar(&self, frame: &Screen, cx: &mut Context<Self>) -> Div {
+        let scrolled = frame.offset > 0;
         div()
             .flex()
             .flex_shrink_0()
             .h(px(BAR))
             .items_center()
             .gap_2()
-            .px_4()
-            .bg(rgb(0x101d2c))
-            .text_sm()
-            .child(div().w(px(180.)).child(Input::new(&self.search)))
+            .px_3()
+            .bg(rgb(theme::CHROME))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .text_xs()
+            .child(div().w(px(188.)).child(Input::new(&self.search).xsmall()))
             .child(
                 Button::new("find-up")
+                    .xsmall()
+                    .ghost()
                     .label("上一个")
                     .on_click(cx.listener(|ui, _, _, cx| ui.find_text(true, cx))),
             )
             .child(
                 Button::new("find-down")
+                    .xsmall()
+                    .ghost()
                     .label("下一个")
                     .on_click(cx.listener(|ui, _, _, cx| ui.find_text(false, cx))),
             )
             .when(
                 frame.found == Some(false) && !self.highlight.is_empty(),
-                |bar| bar.child("未找到"),
+                |bar| bar.child(theme::pill("未找到", theme::WARN, theme::WARN_BG)),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(0x99adc3))
-                    .child(format!("回看 {} / {} 行", frame.offset, frame.history)),
+                div().flex_1().min_w_0().flex().items_center().child(
+                    div()
+                        .truncate()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_full()
+                        .when(scrolled, |d| d.bg(rgba(theme::ACCENT_BG)))
+                        .text_color(rgb(if scrolled {
+                            theme::ACCENT_TEXT
+                        } else {
+                            theme::TEXT_DIM
+                        }))
+                        .child(format!("回看 {} / {} 行", frame.offset, frame.history)),
+                ),
             )
             .child(
                 Button::new("tail")
+                    .xsmall()
+                    .ghost()
                     .label("回到底部")
                     .on_click(cx.listener(|ui, _, w, cx| {
                         ui.viewport(protocol::View::Bottom, cx);
@@ -114,18 +131,42 @@ impl EasyCatty {
                     })),
             )
             .child(
-                Button::new("minus")
-                    .label("−")
-                    .on_click(cx.listener(|ui, _, w, cx| ui.zoom(-1., w, cx))),
-            )
-            .child(format!("{}", self.font_size))
-            .child(
-                Button::new("plus")
-                    .label("＋")
-                    .on_click(cx.listener(|ui, _, w, cx| ui.zoom(1., w, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .rounded_md()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .child(
+                        Button::new("minus")
+                            .xsmall()
+                            .ghost()
+                            .label("−")
+                            .on_click(cx.listener(|ui, _, w, cx| ui.zoom(-1., w, cx))),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!("{:.0}px", self.font_size)),
+                    )
+                    .child(
+                        Button::new("plus")
+                            .xsmall()
+                            .ghost()
+                            .label("＋")
+                            .on_click(cx.listener(|ui, _, w, cx| ui.zoom(1., w, cx))),
+                    ),
             )
             .child(
                 Button::new("clear-screen")
+                    .xsmall()
+                    .ghost()
                     .label("清屏")
                     .on_click(cx.listener(|ui, _, w, cx| {
                         ui.viewport(protocol::View::Clear, cx);
@@ -232,7 +273,7 @@ impl EasyCatty {
                                 origin,
                                 size(px((stop - x) as f32 * self.cell()), px(self.line())),
                             ),
-                            rgba(0xffbf4080),
+                            rgba(theme::SEARCH_HIT),
                         ));
                     }
                 }
@@ -250,7 +291,7 @@ impl EasyCatty {
                         origin,
                         size(px(cols.len() as f32 * self.cell()), px(self.line())),
                     ),
-                    rgba(0x64b5f680),
+                    rgba(theme::SELECTION),
                 ));
             }
         }
@@ -261,7 +302,7 @@ impl EasyCatty {
         if frame.cursor.is_some() {
             window.paint_quad(fill(
                 Bounds::new(p, size(px(2.), px(self.line()))),
-                rgb(0x5ee6be),
+                rgb(theme::ACCENT),
             ));
         }
         if !self.composition.is_empty() {
@@ -269,7 +310,7 @@ impl EasyCatty {
                 &self.composition,
                 p,
                 Style {
-                    fg: 0xffcc80,
+                    fg: theme::WARN,
                     bg: BACKGROUND,
                     bold: false,
                     underline: false,
@@ -326,6 +367,13 @@ impl EasyCatty {
         } else {
             "SSH 已连接"
         };
+        let (status_fg, status_bg, status_dot) = if !online {
+            (theme::DANGER, theme::DANGER_BG, theme::DANGER)
+        } else if frame.demo {
+            (theme::INFO, theme::INFO_BG, theme::INFO)
+        } else {
+            (theme::ACCENT_TEXT, theme::ACCENT_BG, theme::ACCENT)
+        };
         let focus = self.focus.clone();
         let view = cx.entity();
         div()
@@ -333,38 +381,60 @@ impl EasyCatty {
             .flex()
             .flex_col()
             .bg(rgb(BACKGROUND))
-            .text_color(rgb(0xdce6f1))
+            .text_color(rgb(theme::TEXT))
             .child(self.tab_bar(window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .flex_shrink_0()
                     .justify_between()
-                    .px_4()
-                    .bg(rgb(0x14202e))
+                    .px_3()
+                    .bg(rgb(theme::SURFACE))
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .h(px(HEADER))
                     .child(
                         div()
-                            .text_color(rgb(if online { 0x5ee6be } else { 0xffa398 }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(rgba(status_bg))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(status_fg))
+                            .child(theme::dot(status_dot))
                             .child(label),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(title),
+                    )
                     .when(self.selection.is_some(), |bar| {
-                        bar.child(
-                            div()
-                                .text_sm()
-                                .child("暂停显示 · Ctrl+Shift+C 复制 · Esc 返回"),
-                        )
+                        bar.child(theme::pill(
+                            "暂停显示 · Ctrl+Shift+C 复制 · Esc 返回",
+                            theme::INFO,
+                            theme::INFO_BG,
+                        ))
                     })
                     .when_some(self.error, |bar, e| {
-                        bar.child(div().text_sm().text_color(rgb(0xffa398)).child(e))
+                        bar.child(theme::pill(e, theme::DANGER, theme::DANGER_BG))
                     })
                     .when(!self.jobs.is_empty(), |bar| {
                         bar.child(
                             Button::new("queue")
                                 .debug_selector(|| "queue".into())
+                                .xsmall()
                                 .label(format!(
                                     "传输 ({})",
                                     self.jobs.iter().filter(|t| t.state.active()).count()
@@ -377,30 +447,37 @@ impl EasyCatty {
                         )
                     })
                     .when(online && !frame.demo, |bar| {
-                        bar.child(
-                            Button::new("sftp")
-                                .debug_selector(|| {
-                                    format!("sftp-{}", self.active.unwrap_or_default())
-                                })
-                                .label(if self.files.is_some() {
-                                    "收起文件"
-                                } else {
-                                    "SFTP"
-                                })
-                                .on_click(cx.listener(|ui, _, w, cx| ui.toggle_files(w, cx))),
-                        )
+                        let btn = Button::new("sftp")
+                            .debug_selector(|| format!("sftp-{}", self.active.unwrap_or_default()))
+                            .xsmall()
+                            .label(if self.files.is_some() {
+                                "收起文件"
+                            } else {
+                                "SFTP"
+                            });
+                        let btn = if self.files.is_some() {
+                            btn.primary()
+                        } else {
+                            btn
+                        };
+                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_files(w, cx))))
                     })
                     .when(!online && !frame.demo, |bar| {
-                        bar.child(Button::new("reconnect").label("重新核对并连接").on_click(
-                            cx.listener(|ui, _, _, cx| {
-                                ui.submit(Request::New, "返回连接表单…", cx)
-                            }),
-                        ))
+                        bar.child(
+                            Button::new("reconnect")
+                                .xsmall()
+                                .primary()
+                                .label("重新核对并连接")
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.submit(Request::New, "返回连接表单…", cx)
+                                })),
+                        )
                     })
                     .when(!frame.demo && self.book.quick, |header| {
                         header.child(
                             Button::new("quick-favorite")
                                 .debug_selector(|| "quick-favorite".into())
+                                .xsmall()
                                 .label("收藏主机")
                                 .on_click(cx.listener(|ui, _, window, cx| {
                                     ui.error = ui.save_host(true, cx).err();
@@ -412,6 +489,7 @@ impl EasyCatty {
                     .child(
                         Button::new("disconnect")
                             .debug_selector(|| "disconnect".into())
+                            .xsmall()
                             .danger()
                             .label("结束会话")
                             .on_click(cx.listener(|ui, _, _, cx| {

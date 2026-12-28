@@ -1,6 +1,6 @@
 use super::*;
 
-pub const HEIGHT: f32 = 48.;
+pub const HEIGHT: f32 = 40.;
 
 #[derive(Clone, Copy)]
 pub enum Close {
@@ -20,7 +20,7 @@ impl EasyCatty {
     }
 
     fn capacity(w: &Window) -> usize {
-        ((f32::from(w.viewport_size().width) - 230.) / 152.).max(1.) as usize
+        ((f32::from(w.viewport_size().width) - 230.) / 168.).max(1.) as usize
     }
 
     pub fn reveal_active(&mut self, w: &Window) {
@@ -69,15 +69,21 @@ impl EasyCatty {
             .gap_1()
             .px_2()
             .h(px(HEIGHT))
-            .bg(rgb(0x0e1825))
-            .text_color(rgb(0xdde6f4));
+            .bg(rgb(theme::CHROME))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .text_color(rgb(theme::TEXT));
         if start > 0 {
-            bar = bar.child(Button::new("previous").label("‹").on_click(cx.listener(
-                move |ui, _, _, cx| {
-                    ui.tab_offset = start.saturating_sub(cap);
-                    cx.notify();
-                },
-            )));
+            bar = bar.child(
+                Button::new("previous")
+                    .xsmall()
+                    .ghost()
+                    .label("‹")
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.tab_offset = start.saturating_sub(cap);
+                        cx.notify();
+                    })),
+            );
         }
         for tab in self.tabs.iter().skip(start).take(cap) {
             let id = tab.id;
@@ -88,14 +94,25 @@ impl EasyCatty {
             let selected = self.active == Some(id);
             bar = bar.child(
                 div()
-                    .w(px(148.))
-                    .h(px(34.))
+                    .w(px(164.))
+                    .h(px(30.))
                     .rounded_md()
+                    .border_1()
+                    .border_color(if selected {
+                        rgb(theme::BORDER)
+                    } else {
+                        rgb(theme::CHROME)
+                    })
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .px_2()
-                    .bg(rgb(if selected { 0x26425b } else { 0x152334 }))
+                    .bg(rgb(if selected {
+                        theme::SURFACE
+                    } else {
+                        theme::CHROME
+                    }))
+                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
                     .child(
                         div()
                             .id(("session", id as usize))
@@ -103,22 +120,45 @@ impl EasyCatty {
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(if tab.online { 0x9de6d0 } else { 0xffa398 }))
-                            .child(format!(
-                                "{}{} · {title}",
-                                if tab.online { "" } else { "断开 " },
-                                id
-                            ))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(theme::dot(if tab.online {
+                                theme::ACCENT
+                            } else {
+                                theme::DANGER
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if !tab.online {
+                                        theme::DANGER
+                                    } else if selected {
+                                        theme::TEXT
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    }))
+                                    .child(format!("{id} · {title}")),
+                            )
                             .on_click(cx.listener(move |ui, _, _, cx| ui.switch(id, cx))),
                     )
                     .child(
                         div()
                             .id(("close", id as usize))
                             .px_1()
+                            .rounded_sm()
                             .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(0xffa398)))
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_DIM))
+                            .hover(|s| s.bg(rgba(theme::DANGER_BG)).text_color(rgb(theme::DANGER)))
                             .child("×")
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.closing = Some(Close::Tab(id));
@@ -128,16 +168,21 @@ impl EasyCatty {
             );
         }
         if start + cap < self.tabs.len() {
-            bar = bar.child(Button::new("next").label("›").on_click(cx.listener(
-                move |ui, _, _, cx| {
-                    ui.tab_offset = (start + cap).min(ui.tabs.len().saturating_sub(cap));
-                    cx.notify();
-                },
-            )));
+            bar = bar.child(
+                Button::new("next")
+                    .xsmall()
+                    .ghost()
+                    .label("›")
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.tab_offset = (start + cap).min(ui.tabs.len().saturating_sub(cap));
+                        cx.notify();
+                    })),
+            );
         }
         bar.child(
             Button::new("new-tab")
                 .debug_selector(|| "new-tab".into())
+                .xsmall()
                 .ghost()
                 .label("＋ 新建")
                 .on_click(cx.listener(|ui, _, w, cx| {
@@ -152,6 +197,7 @@ impl EasyCatty {
         .child(
             Button::new("exit")
                 .debug_selector(|| "exit".into())
+                .xsmall()
                 .ghost()
                 .label("退出")
                 .on_click(cx.listener(|ui, _, _, cx| {
@@ -161,14 +207,7 @@ impl EasyCatty {
     }
 
     pub fn exit_panel(&self, action: Close, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
-            .w(px(490.))
-            .p_6()
-            .rounded_xl()
-            .bg(rgb(0x14202e))
-            .flex()
-            .flex_col()
-            .gap_4();
+        let mut panel = theme::card_chrome(500.);
         match action {
             Close::Tab(id) => {
                 let target = self
@@ -178,47 +217,87 @@ impl EasyCatty {
                     .and_then(|t| t.connection.as_ref())
                     .map(|c| format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port))
                     .unwrap_or_else(|| "离线演示".into());
+                let busy = self
+                    .jobs
+                    .iter()
+                    .any(|t| t.session == id && t.state.active());
                 panel = panel
-                    .child(format!("结束标签 {id} · {target}？"))
                     .child(
-                        if self
-                            .jobs
-                            .iter()
-                            .any(|t| t.session == id && t.state.active())
-                        {
-                            "该标签有传输任务，请先等待完成或在队列中取消。"
-                        } else {
-                            "将关闭该会话，其余标签不受影响。"
-                        },
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("结束标签 {id}")),
                     )
-                    .when(
-                        !self
-                            .jobs
-                            .iter()
-                            .any(|t| t.session == id && t.state.active()),
-                        |panel| {
-                            panel.child(
-                                Button::new("end-session")
-                                    .debug_selector(|| "end-session".into())
-                                    .danger()
-                                    .label("结束此会话")
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.closing = None;
-                                        ui.submit(Request::Close(id), "正在结束此会话…", cx);
-                                    })),
-                            )
-                        },
-                    );
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgb(theme::CANVAS))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(target),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(if busy {
+                                "该标签有传输任务，请先等待完成或在队列中取消。"
+                            } else {
+                                "将关闭该会话，其余标签不受影响。"
+                            }),
+                    )
+                    .when(!busy, |panel| {
+                        panel.child(
+                            Button::new("end-session")
+                                .debug_selector(|| "end-session".into())
+                                .small()
+                                .danger()
+                                .label("结束此会话")
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.closing = None;
+                                    ui.submit(Request::Close(id), "正在结束此会话…", cx);
+                                })),
+                        )
+                    });
             }
             Close::Window => {
                 let jobs = self.jobs.iter().filter(|t| t.state.active()).count();
                 let count = self.tabs.iter().filter(|t| t.online).count();
                 panel = panel
-                    .child(format!("当前有 {count} 个运行中的会话、{jobs} 个传输任务"))
-                    .child("保留时传输继续。全部退出将断开所有连接并中断未完成的传输。")
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("关闭窗口"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(theme::pill(
+                                format!("{count} 个在线会话"),
+                                theme::ACCENT_TEXT,
+                                theme::ACCENT_BG,
+                            ))
+                            .child(theme::pill(
+                                format!("{jobs} 个活动传输"),
+                                theme::INFO,
+                                theme::INFO_BG,
+                            )),
+                    )
+                    .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(
+                        "保留时会话与传输将在后台继续；全部退出将断开所有连接并中断未完成的传输。",
+                    ))
                     .child(
                         Button::new("detach")
                             .debug_selector(|| "detach".into())
+                            .small()
                             .primary()
                             .label("保留会话并关闭窗口")
                             .on_click(|_, w, _| w.remove_window()),
@@ -226,6 +305,7 @@ impl EasyCatty {
                     .child(
                         Button::new("end-all")
                             .debug_selector(|| "end-all".into())
+                            .small()
                             .danger()
                             .label("全部断开并退出")
                             .on_click(cx.listener(|ui, _, _, cx| {
@@ -235,22 +315,26 @@ impl EasyCatty {
                     );
             }
         }
-        panel = panel.child(Button::new("dismiss").label("取消").on_click(cx.listener(
-            |ui, _, w, cx| {
-                ui.closing = None;
-                if matches!(ui.page, Page::Terminal(_)) {
-                    ui.focus.focus(w);
-                }
-                cx.notify();
-            },
-        )));
+        panel = panel.child(
+            Button::new("dismiss")
+                .small()
+                .ghost()
+                .label("取消")
+                .on_click(cx.listener(|ui, _, w, cx| {
+                    ui.closing = None;
+                    if matches!(ui.page, Page::Terminal(_)) {
+                        ui.focus.focus(w);
+                    }
+                    cx.notify();
+                })),
+        );
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x0b121d))
-            .text_color(rgb(0xe7eff8))
+            .bg(rgb(theme::CANVAS))
+            .text_color(rgb(theme::TEXT))
             .child(panel)
     }
 }

@@ -2,7 +2,7 @@ use super::*;
 use protocol::files::{Browse, Folder, Problem, Side, child};
 use std::path::Path;
 
-pub const HEIGHT: f32 = 270.;
+pub const HEIGHT: f32 = 280.;
 
 pub struct Pane {
     path: Entity<InputState>,
@@ -190,17 +190,18 @@ impl EasyCatty {
             .flex_shrink_0()
             .h(px(HEIGHT))
             .gap_2()
-            .px_2()
-            .pb_2()
-            .bg(rgb(0x101d2c));
+            .p_2()
+            .bg(rgb(theme::CHROME))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER_SUBTLE));
         for side in [Side::Local, Side::Remote] {
             let index = side as usize;
             let pane = &panes[index];
             let up = pane.folder.as_ref().map(|f| parent(side, &f.path));
-            let title = if side == Side::Local {
-                "本机"
+            let (title, badge_fg, badge_bg) = if side == Side::Local {
+                ("本机", theme::INFO, theme::INFO_BG)
             } else {
-                "远程"
+                ("远程", theme::ACCENT_TEXT, theme::ACCENT_BG)
             };
             let mut panel =
                 div()
@@ -209,37 +210,44 @@ impl EasyCatty {
                     .flex()
                     .flex_col()
                     .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .bg(rgb(0x142535))
-                    .text_sm()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .bg(rgb(theme::SURFACE))
+                    .text_xs()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(title)
+                            .child(theme::pill(title, badge_fg, badge_bg))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .debug_selector(|| format!("path-{index}"))
-                                    .child(Input::new(&pane.path)),
+                                    .child(Input::new(&pane.path).xsmall()),
                             )
                             .child(
                                 Button::new(("go", index))
                                     .debug_selector(|| format!("go-{index}"))
+                                    .xsmall()
                                     .label("打开")
                                     .on_click(cx.listener(move |ui, _, _, cx| {
                                         ui.browse(side, None, false, cx)
                                     })),
                             )
                             .when_some(up, |b, path| {
-                                b.child(Button::new(("up", index)).label("上级").on_click(
-                                    cx.listener(move |ui, _, _, cx| {
-                                        ui.browse(side, Some(path.clone()), false, cx)
-                                    }),
-                                ))
+                                b.child(
+                                    Button::new(("up", index))
+                                        .xsmall()
+                                        .ghost()
+                                        .label("上级")
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            ui.browse(side, Some(path.clone()), false, cx)
+                                        })),
+                                )
                             }),
                     )
                     .child(
@@ -247,21 +255,40 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().flex_1().min_w_0().child(Input::new(&pane.new_name)))
-                            .child(Button::new(("mkdir", index)).label("新建文件夹").on_click(
-                                cx.listener(move |ui, _, _, cx| ui.browse(side, None, true, cx)),
-                            )),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&pane.new_name).xsmall()),
+                            )
+                            .child(
+                                Button::new(("mkdir", index))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("新建文件夹")
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.browse(side, None, true, cx)
+                                    })),
+                            ),
                     );
             panel = if pane.pending.is_some() {
-                panel.child("读取中…")
+                panel.child(
+                    div()
+                        .py_4()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("正在读取目录…"),
+                )
             } else if let Some(error) = pane.error {
-                panel.child(div().text_color(rgb(0xffa398)).child(error))
+                panel.child(theme::alert(error))
             } else if let Some(folder) = &pane.folder {
                 let count = folder.entries.len();
                 if count == 0 {
-                    panel
-                        .debug_selector(|| format!("empty-{index}"))
-                        .child("没有可显示的普通文件或文件夹。")
+                    panel.debug_selector(|| format!("empty-{index}")).child(
+                        div()
+                            .py_4()
+                            .text_color(rgb(theme::TEXT_DIM))
+                            .child("没有可显示的普通文件或文件夹。"),
+                    )
                 } else {
                     panel.child(
                         uniform_list(
@@ -280,37 +307,66 @@ impl EasyCatty {
                                             .px_2()
                                             .gap_2()
                                             .h(px(28.))
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(rgb(0x26425b)))
+                                            .rounded_md()
+                                            .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(if entry.dir {
+                                                        theme::ACCENT_TEXT
+                                                    } else {
+                                                        theme::TEXT_DIM
+                                                    }))
+                                                    .child(if entry.dir { "▸" } else { "·" }),
+                                            )
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
+                                                    .text_color(rgb(if entry.dir {
+                                                        theme::TEXT
+                                                    } else {
+                                                        theme::TEXT_MUTED
+                                                    }))
                                                     .child(entry.name.clone()),
                                             );
                                         Some(if entry.dir {
                                             let path = child(side, &folder.path, &entry.name);
                                             row.cursor_pointer()
-                                                .text_color(rgb(0x79d7c0))
-                                                .child("目录 ›")
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(theme::ACCENT_TEXT))
+                                                        .child("目录 ›"),
+                                                )
                                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                                     ui.browse(side, Some(path.clone()), false, cx)
                                                 }))
                                         } else {
                                             let name = entry.name.clone();
-                                            row.child(format!("{} B", entry.size))
-                                                .cursor_pointer()
-                                                .child(div().text_color(rgb(0x93c9ff)).child(
-                                                    if side == Side::Local {
-                                                        "上传 →"
-                                                    } else {
-                                                        "← 下载"
-                                                    },
-                                                ))
-                                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                            row.child(
+                                                div()
+                                                    .font_family("Consolas")
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_DIM))
+                                                    .child(theme::format_bytes(entry.size)),
+                                            )
+                                            .cursor_pointer()
+                                            .child(theme::pill(
+                                                if side == Side::Local {
+                                                    "上传 →"
+                                                } else {
+                                                    "← 下载"
+                                                },
+                                                theme::INFO,
+                                                theme::INFO_BG,
+                                            ))
+                                            .on_click(
+                                                cx.listener(move |ui, _, _, cx| {
                                                     ui.propose(side, name.clone(), cx)
-                                                }))
+                                                }),
+                                            )
                                         })
                                     })
                                     .collect()
@@ -321,7 +377,12 @@ impl EasyCatty {
                     )
                 }
             } else {
-                panel.child("输入目录路径后点“打开”。")
+                panel.child(
+                    div()
+                        .py_4()
+                        .text_color(rgb(theme::TEXT_DIM))
+                        .child("输入目录路径后点“打开”。"),
+                )
             };
             root = root.child(panel);
         }

@@ -41,15 +41,7 @@ impl EasyCatty {
     }
 
     pub fn transfer_panel(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .w(px(760.))
-            .max_h(px(500.))
-            .p_5()
-            .gap_3()
-            .rounded_xl()
-            .bg(rgb(0x14202e));
+        let mut panel = theme::card_chrome(760.).max_h(px(540.));
         if let Some((id, plan, overwrite)) = &self.proposed {
             let target = self
                 .current()
@@ -66,7 +58,35 @@ impl EasyCatty {
                 Side::Local
             };
             panel = panel
-                .child(format!("{verb} · 标签 {id} · {target}"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(theme::pill(verb, theme::INFO, theme::INFO_BG))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("标签 {id}")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(target),
+                        ),
+                )
                 .child(
                     div()
                         .id("copy-paths")
@@ -74,24 +94,47 @@ impl EasyCatty {
                         .flex_col()
                         .gap_2()
                         .p_3()
-                        .bg(rgb(0x0b121d))
+                        .rounded_lg()
+                        .bg(rgb(theme::CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .font_family("Consolas")
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT))
                         .max_h(px(260.))
                         .overflow_scroll()
                         .child(format!("源（{src}）：{}", plan.path(plan.from)))
                         .child(format!("目标（{dst}）：{}", plan.path(to))),
                 )
                 .child(if *overwrite {
-                    "目标已存在。确认后将用完整的新文件替换原文件。"
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(rgba(theme::WARN_BG))
+                        .border_1()
+                        .border_color(rgba(0xfbbf2448))
+                        .text_xs()
+                        .text_color(rgb(theme::WARN))
+                        .child("目标已存在。确认后将用完整的新文件替换原文件。")
                 } else {
-                    "目标已存在时会停止，不自动覆盖。"
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("目标已存在时会停止，不自动覆盖。")
                 })
                 .child(
                     div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
                         .flex()
+                        .justify_end()
                         .gap_3()
                         .child(
                             Button::new("back")
                                 .debug_selector(|| "back".into())
+                                .small()
                                 .label("取消")
                                 .on_click(cx.listener(|ui, _, w, cx| {
                                     ui.proposed = None;
@@ -102,6 +145,7 @@ impl EasyCatty {
                         .child(
                             Button::new("send-file")
                                 .debug_selector(|| "send-file".into())
+                                .small()
                                 .danger()
                                 .label(if *overwrite {
                                     "确认覆盖"
@@ -112,16 +156,37 @@ impl EasyCatty {
                         ),
                 );
         } else {
+            let active_count = self.jobs.iter().filter(|t| t.state.active()).count();
             panel = panel
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child("传输队列")
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("传输队列"),
+                                )
+                                .child(theme::pill(
+                                    format!("进行中 {active_count} / 共 {}", self.jobs.len()),
+                                    theme::TEXT_MUTED,
+                                    theme::INFO_BG,
+                                )),
+                        )
                         .child(
                             Button::new("back")
                                 .debug_selector(|| "back".into())
+                                .small()
                                 .label("返回工作区")
                                 .on_click(cx.listener(|ui, _, w, cx| {
                                     ui.queue_visible = false;
@@ -131,9 +196,7 @@ impl EasyCatty {
                                 })),
                         ),
                 )
-                .when_some(self.error, |p, e| {
-                    p.child(div().text_color(rgb(0xffa398)).child(e))
-                });
+                .when_some(self.error, |p, e| p.child(theme::alert(e)));
             let mut list = div()
                 .id("jobs")
                 .debug_selector(|| {
@@ -153,13 +216,32 @@ impl EasyCatty {
                 } else {
                     "下载"
                 };
-                let status = match job.state {
-                    State::Queued => "排队中",
-                    State::Running => "传输中",
-                    State::Canceling => "正在取消",
-                    State::Committing => "正在完成",
-                    State::Done => "已完成",
-                    State::Failed(e) => e.message(),
+                let (status, s_fg, s_bg, bar_color) = match job.state {
+                    State::Queued => ("排队中", theme::TEXT_MUTED, theme::INFO_BG, theme::INFO),
+                    State::Running => ("传输中", theme::INFO, theme::INFO_BG, theme::ACCENT),
+                    State::Canceling => ("正在取消", theme::WARN, theme::WARN_BG, theme::WARN),
+                    State::Committing => (
+                        "正在完成",
+                        theme::ACCENT_TEXT,
+                        theme::ACCENT_BG,
+                        theme::ACCENT,
+                    ),
+                    State::Done => (
+                        "已完成",
+                        theme::ACCENT_TEXT,
+                        theme::ACCENT_BG,
+                        theme::ACCENT,
+                    ),
+                    State::Failed(e) => {
+                        (e.message(), theme::DANGER, theme::DANGER_BG, theme::DANGER)
+                    }
+                };
+                let ratio = if matches!(job.state, State::Done) {
+                    1.0_f32
+                } else if job.total > 0 {
+                    (job.bytes as f64 / job.total as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0_f32
                 };
                 let mut row = div()
                     .flex()
@@ -167,30 +249,74 @@ impl EasyCatty {
                     .items_center()
                     .gap_3()
                     .p_3()
-                    .rounded_md()
-                    .bg(rgb(0x0b121d))
+                    .rounded_lg()
+                    .bg(rgb(theme::CANVAS))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(div().truncate().child(format!(
-                                "#{id} · {direction} · {} @ {} : {} · {}",
-                                job.target.user, job.target.host, job.target.port, job.plan.name
-                            )))
-                            .child(div().text_sm().text_color(rgb(0x9de6d0)).child(format!(
-                                "{status}  ·  {} / {} B  ·  {:.1} KiB/s",
-                                job.bytes,
-                                job.total,
-                                job.speed as f64 / 1024.
-                            ))),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(theme::pill(direction, theme::INFO, theme::INFO_BG))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(format!(
+                                                "#{id} · {} · {}@{}:{}",
+                                                job.plan.name,
+                                                job.target.user,
+                                                job.target.host,
+                                                job.target.port
+                                            )),
+                                    )
+                                    .child(theme::pill(status, s_fg, s_bg)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .bg(rgb(theme::ELEVATED))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(ratio))
+                                            .rounded_full()
+                                            .bg(rgb(bar_color)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(format!(
+                                        "{:.0}%  ·  {} / {}  ·  {}/s",
+                                        ratio * 100.,
+                                        theme::format_bytes(job.bytes),
+                                        theme::format_bytes(job.total),
+                                        theme::format_bytes(job.speed)
+                                    )),
+                            ),
                     );
                 match job.state {
                     State::Queued | State::Running => {
                         row = row.child(
                             Button::new(("cancel-transfer", id as usize))
+                                .xsmall()
                                 .label("取消")
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     if ui.requests.try_send(Request::CancelTransfer(id)).is_err() {
@@ -203,6 +329,7 @@ impl EasyCatty {
                     State::Failed(problem) => {
                         row = row.child(
                             Button::new(("retry", id as usize))
+                                .xsmall()
                                 .label(if problem == Problem::Exists {
                                     "核对覆盖"
                                 } else {
@@ -222,8 +349,8 @@ impl EasyCatty {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x0b121d))
-            .text_color(rgb(0xe7eff8))
+            .bg(rgb(theme::CANVAS))
+            .text_color(rgb(theme::TEXT))
             .child(panel)
     }
 }

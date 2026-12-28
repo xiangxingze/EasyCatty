@@ -94,6 +94,18 @@ impl Book {
     fn selected(&self) -> Option<&Host> {
         self.rows.iter().find(|h| h.id == self.selected)
     }
+
+    pub fn is_saved(&self) -> bool {
+        self.selected != 0
+    }
+
+    pub fn is_favorite(&self) -> bool {
+        self.favorite
+    }
+
+    pub fn selected_name(&self) -> Option<&str> {
+        self.selected().map(|h| h.name.as_str())
+    }
 }
 
 impl EasyCatty {
@@ -249,9 +261,15 @@ impl EasyCatty {
         let mut actions = div().flex().items_center().gap_2();
         if self.book.deleting {
             return actions
-                .child("删除当前主机？")
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::DANGER))
+                        .child("确认删除？"),
+                )
                 .child(
                     Button::new("delete-yes")
+                        .small()
                         .danger()
                         .label("确认删除")
                         .on_click(cx.listener(|ui, _, w, cx| {
@@ -270,6 +288,7 @@ impl EasyCatty {
                 )
                 .child(
                     Button::new("delete-cancel")
+                        .small()
                         .label("取消")
                         .on_click(cx.listener(|ui, _, _, cx| {
                             ui.book.deleting = false;
@@ -280,6 +299,7 @@ impl EasyCatty {
         actions = actions
             .child(
                 Button::new("save")
+                    .small()
                     .label(if self.book.selected == 0 {
                         "保存主机"
                     } else {
@@ -292,10 +312,12 @@ impl EasyCatty {
             )
             .child(
                 Button::new("star")
+                    .small()
+                    .ghost()
                     .label(if self.book.favorite {
-                        "★ 保存时收藏"
+                        "★ 已收藏"
                     } else {
-                        "☆ 不收藏"
+                        "☆ 收藏"
                     })
                     .on_click(cx.listener(|ui, _, _, cx| {
                         ui.book.favorite = !ui.book.favorite;
@@ -303,12 +325,16 @@ impl EasyCatty {
                     })),
             );
         if self.book.selected != 0 {
-            actions = actions.child(Button::new("delete").ghost().label("删除").on_click(
-                cx.listener(|ui, _, _, cx| {
-                    ui.book.deleting = true;
-                    cx.notify();
-                }),
-            ));
+            actions = actions.child(
+                Button::new("delete")
+                    .small()
+                    .ghost()
+                    .label("删除")
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.book.deleting = true;
+                        cx.notify();
+                    })),
+            );
         }
         actions
     }
@@ -322,29 +348,40 @@ impl EasyCatty {
         if book.filter == Filter::Recent {
             indexes.sort_by_key(|&i| std::cmp::Reverse(book.rows[i].recent));
         }
-        let mut tabs = div().flex().gap_1();
+        let mut tabs = div()
+            .flex()
+            .gap_1()
+            .p_1()
+            .rounded_lg()
+            .bg(rgb(theme::CANVAS))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE));
         for (filter, label) in [
             (Filter::All, "全部"),
             (Filter::Favorites, "收藏"),
             (Filter::Recent, "最近"),
         ] {
-            let button = Button::new(label).label(label);
+            let button = Button::new(label).xsmall().label(label);
             let button = if book.filter == filter {
                 button.primary()
             } else {
                 button.ghost()
             };
-            tabs = tabs.child(button.on_click(cx.listener(move |ui, _, _, cx| {
-                ui.book.filter = filter;
-                ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                cx.notify();
-            })));
+            tabs = tabs.child(div().flex_1().child(button.w_full().on_click(cx.listener(
+                move |ui, _, _, cx| {
+                    ui.book.filter = filter;
+                    ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                },
+            ))));
         }
         let mut left = div()
-            .w(px(310.))
+            .w(px(288.))
             .h_full()
             .p_4()
-            .bg(rgb(0x101b29))
+            .bg(rgb(theme::SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
             .flex()
             .flex_col()
             .gap_3()
@@ -353,9 +390,27 @@ impl EasyCatty {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(format!("主机库  ·  {}", indexes.len()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("主机库"),
+                            )
+                            .child(theme::pill(
+                                format!("{}", indexes.len()),
+                                theme::TEXT_MUTED,
+                                theme::INFO_BG,
+                            )),
+                    )
                     .child(
                         Button::new("new")
+                            .small()
                             .label("＋ 新建")
                             .on_click(cx.listener(|ui, _, w, cx| ui.select_host(0, w, cx))),
                     ),
@@ -363,11 +418,18 @@ impl EasyCatty {
             .child(
                 div()
                     .debug_selector(|| "host-search".into())
-                    .child(Input::new(&book.search)),
+                    .child(Input::new(&book.search).small()),
             )
-            .child(tabs)
+            .child(tabs);
+        let footer = div()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
             .child(
                 Button::new("maintenance")
+                    .small()
+                    .ghost()
+                    .w_full()
                     .label("备份、恢复与诊断")
                     .debug_selector(|| "maintenance".into())
                     .on_click(cx.listener(|ui, _, _, cx| {
@@ -377,16 +439,30 @@ impl EasyCatty {
                     })),
             );
         if let Err(e) = book.db {
-            return left.child(div().text_sm().text_color(rgb(0xffa692)).child(e));
+            return left
+                .child(div().flex_1().child(theme::alert(e)))
+                .child(footer);
         }
         if indexes.is_empty() {
-            return left.child(div().text_sm().text_color(rgb(0x99adc3)).child(
-                if book.rows.is_empty() {
-                    "填写右侧信息并保存主机，或直接快速连接。"
-                } else {
-                    "没有匹配的主机。"
-                },
-            ));
+            return left
+                .child(
+                    div()
+                        .flex_1()
+                        .py_6()
+                        .px_3()
+                        .rounded_lg()
+                        .bg(rgb(theme::CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_DIM))
+                        .child(if book.rows.is_empty() {
+                            "填写右侧信息并保存主机，或直接快速连接。"
+                        } else {
+                            "没有匹配的主机。"
+                        }),
+                )
+                .child(footer);
         }
         left = left.child(
             uniform_list(
@@ -397,44 +473,90 @@ impl EasyCatty {
                         .filter_map(|index| {
                             let h = ui.book.rows.get(*indexes.get(index)?)?;
                             let id = h.id;
+                            let selected = id == ui.book.selected;
+                            let missing_id = h
+                                .identity
+                                .is_some_and(|id| !ui.book.identities.iter().any(|i| i.id == id));
+                            let mut meta = div().flex().items_center().gap_1().overflow_hidden();
+                            if !h.group.is_empty() {
+                                meta = meta.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+                            }
+                            if !h.tags.is_empty() {
+                                meta = meta.child(theme::chip(h.tags.clone(), theme::TEXT_MUTED));
+                            }
                             Some(
                                 div()
                                     .id(("host", id as usize))
                                     .debug_selector(|| format!("profile-{id}"))
-                                    .h(px(80.))
-                                    .p_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(rgb(if id == ui.book.selected {
-                                        0x204057
-                                    } else {
-                                        0x101b29
-                                    }))
-                                    .hover(|s| s.bg(rgb(0x1d3148)))
-                                    .child(div().truncate().text_sm().child(format!(
-                                        "{}{}",
-                                        if h.favorite { "★ " } else { "" },
-                                        if h.identity.is_some_and(|id| {
-                                            !ui.book.identities.iter().any(|i| i.id == id)
-                                        }) {
-                                            format!("⚠ 身份缺失 · {}", h.name)
-                                        } else {
-                                            h.name.clone()
-                                        }
-                                    )))
+                                    .h(px(78.))
+                                    .pb(px(6.))
                                     .child(
                                         div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(0xbcc9da))
-                                            .child(h.label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(0x80d8be))
-                                            .child(format!("{}  {}", h.group, h.tags)),
+                                            .size_full()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(if selected {
+                                                rgba(theme::ACCENT_BORDER)
+                                            } else {
+                                                rgb(theme::BORDER_SUBTLE).into()
+                                            })
+                                            .bg(rgb(if selected {
+                                                theme::SELECTED
+                                            } else {
+                                                theme::SURFACE
+                                            }))
+                                            .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .flex_col()
+                                            .justify_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(theme::TEXT))
+                                                            .child(h.name.clone()),
+                                                    )
+                                                    .when(h.favorite, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::WARN))
+                                                                .child("★"),
+                                                        )
+                                                    })
+                                                    .when(missing_id, |row| {
+                                                        row.child(theme::pill(
+                                                            "待重绑",
+                                                            theme::DANGER,
+                                                            theme::DANGER_BG,
+                                                        ))
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family("Consolas")
+                                                    .text_xs()
+                                                    .text_color(rgb(theme::TEXT_MUTED))
+                                                    .child(h.label()),
+                                            )
+                                            .when(
+                                                !h.group.is_empty() || !h.tags.is_empty(),
+                                                |card| card.child(meta),
+                                            ),
                                     )
                                     .on_click(
                                         cx.listener(move |ui, _, w, cx| ui.select_host(id, w, cx)),
@@ -447,6 +569,6 @@ impl EasyCatty {
             .track_scroll(book.scroll.clone())
             .flex_1(),
         );
-        left
+        left.child(footer)
     }
 }

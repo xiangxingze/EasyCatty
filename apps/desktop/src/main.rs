@@ -6,6 +6,7 @@ mod hosts;
 pub(crate) mod library;
 mod tabs;
 mod terminal;
+mod theme;
 mod transfers;
 #[cfg(test)]
 mod ui_tests;
@@ -13,7 +14,7 @@ pub(crate) mod vault;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Root, Theme, ThemeMode,
+    Root, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputState},
 };
@@ -363,11 +364,15 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .text_sm()
-        .text_color(rgb(0xbcc9da))
         .debug_selector(|| label.into())
-        .child(label)
-        .child(Input::new(state).tab_index(index))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(label),
+        )
+        .child(Input::new(state).small().tab_index(index))
 }
 
 impl Render for EasyCatty {
@@ -384,48 +389,98 @@ impl Render for EasyCatty {
         if matches!(self.page, Page::Terminal(_)) {
             return self.terminal(window, cx).into_any_element();
         }
+        let subtitle = match &self.page {
+            Page::Form => {
+                if self.book.is_saved() {
+                    "已保存主机"
+                } else {
+                    "快速连接"
+                }
+            }
+            Page::Maintenance => "维护与恢复",
+            Page::Identities => "认证身份",
+            Page::PinChange(_, _) => "安全核实",
+            Page::Password(_) => "凭据验证",
+            Page::Waiting(_) | Page::Ending(_) => "处理中",
+            Page::Closed(_) => "会话结束",
+            Page::Terminal(_) => unreachable!(),
+        };
         let mut panel = div()
             .id("connection-form")
-            .w(px(494.))
-            .max_h(window.viewport_size().height - px(24. + tabs::HEIGHT))
+            .w_full()
+            .max_w(px(560.))
+            .max_h(window.viewport_size().height - px(28. + tabs::HEIGHT))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
-            .p_5()
+            .p_6()
             .rounded_xl()
             .border_1()
-            .border_color(rgb(0x283747))
-            .bg(rgb(0x14202e))
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .shadow_lg()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .justify_between()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .child(
                         div()
-                            .text_color(rgb(0x5ee6be))
-                            .font_family("Consolas")
-                            .text_xl()
-                            .child(">_"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .bg(rgba(theme::ACCENT_BG))
+                                    .border_1()
+                                    .border_color(rgba(theme::ACCENT_BORDER))
+                                    .text_color(rgb(theme::ACCENT_TEXT))
+                                    .font_family("Consolas")
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_sm()
+                                    .child(">_"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("EasyCatty"),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("EasyCatty"),
-                    ),
+                    .child(theme::pill(subtitle, theme::TEXT_MUTED, theme::INFO_BG)),
             );
         match &self.page {
             Page::Form => {
+                let heading = self
+                    .book
+                    .selected_name()
+                    .map(|name| format!("编辑主机 · {name}"))
+                    .unwrap_or_else(|| "快速连接".to_owned());
                 panel = panel
                     .child(
                         div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("快速连接"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(heading),
+                            )
+                            .when(self.book.is_favorite(), |row| {
+                                row.child(theme::pill("★ 已收藏", theme::WARN, theme::WARN_BG))
+                            }),
                     )
-                    .child(field("主机名称", &self.book.name, 4))
                     .child(
                         div()
                             .flex()
@@ -433,39 +488,64 @@ impl Render for EasyCatty {
                             .child(field("主机地址", &self.host, 0).flex_1())
                             .child(field("端口", &self.port, 1).w(px(92.))),
                     )
-                    .child(field("用户名", &self.user, 2))
-                    .child(self.identity_button(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_3()
+                            .child(field("用户名", &self.user, 2).flex_1().min_w(px(150.)))
+                            .child(self.identity_button(cx)),
+                    )
                     .child(field("可信主机指纹", &self.pin, 3))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_DIM))
+                            .child("请向管理员独立核实指纹，验证通过后才允许使用凭据。"),
+                    )
+                    .child(theme::divider())
                     .child(
                         div()
                             .flex()
                             .gap_3()
+                            .child(field("主机名称", &self.book.name, 4).flex_1())
                             .child(field("分组", &self.book.group, 5).flex_1())
                             .child(field("标签", &self.book.tags, 6).flex_1()),
                     )
-                    .child(self.host_actions(cx))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(0x99adc3))
-                            .child("请向管理员独立核实指纹。验证通过后才允许使用凭据。"),
-                    )
-                    .child(
-                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(Button::new("demo").label("离线演示").on_click(cx.listener(
-                                |ui, _, _, cx| {
-                                    ui.submit(Request::Demo, "正在打开离线演示…", cx);
-                                },
-                            )))
+                            .gap_2()
+                            .child(self.host_actions(cx))
                             .child(
-                                Button::new("connect")
-                                    .debug_selector(|| format!("connect-{}", self.tabs.len()))
-                                    .primary()
-                                    .label("核对指纹并连接")
-                                    .on_click(cx.listener(Self::connect)),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("demo")
+                                            .small()
+                                            .ghost()
+                                            .label("离线演示")
+                                            .on_click(cx.listener(|ui, _, _, cx| {
+                                                ui.submit(Request::Demo, "正在打开离线演示…", cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("connect")
+                                            .debug_selector(|| {
+                                                format!("connect-{}", self.tabs.len())
+                                            })
+                                            .small()
+                                            .primary()
+                                            .label("核对指纹并连接")
+                                            .on_click(cx.listener(Self::connect)),
+                                    ),
                             ),
                     );
             }
@@ -474,53 +554,109 @@ impl Render for EasyCatty {
             Page::PinChange(old, new) => panel = panel.child(self.pin_panel(old, new, cx)),
             Page::Password(password) => {
                 panel = panel
-                    .child(div().text_color(rgb(0x5ee6be)).child("主机指纹已核实"))
-                    .child(format!(
-                        "{} @ {} : {}",
-                        self.user.read(cx).value(),
-                        self.host.read(cx).value(),
-                        self.port.read(cx).value()
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgba(theme::ACCENT_BG))
+                            .border_1()
+                            .border_color(rgba(theme::ACCENT_BORDER))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::ACCENT_TEXT))
+                                    .child(theme::dot(theme::ACCENT))
+                                    .child("主机指纹已核实"),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(format!(
+                                        "{}@{}:{}",
+                                        self.user.read(cx).value(),
+                                        self.host.read(cx).value(),
+                                        self.port.read(cx).value()
+                                    )),
+                            ),
+                    )
                     .child(field(self.book.secret_label(), password, 0))
                     .child(self.credential_actions(cx))
                     .child(
                         div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
                             .flex()
                             .justify_between()
-                            .child(Button::new("cancel").label("返回").on_click(cx.listener(
-                                |ui, _, _, cx| {
+                            .child(Button::new("cancel").small().label("返回").on_click(
+                                cx.listener(|ui, _, _, cx| {
                                     ui.submit(Request::Cancel, "正在取消…", cx);
-                                },
-                            )))
+                                }),
+                            ))
                             .child(
                                 Button::new("login")
                                     .debug_selector(|| format!("login-{}", self.tabs.len()))
+                                    .small()
                                     .primary()
                                     .label("登录")
                                     .on_click(cx.listener(Self::login)),
                             ),
                     );
             }
-            Page::Waiting(label) | Page::Ending(label) => panel = panel.child(*label),
-            Page::Closed(reason) => {
-                panel = panel.child(*reason).child(
-                    Button::new("close")
-                        .label("关闭窗口")
-                        .on_click(|_, window, _| window.remove_window()),
+            Page::Waiting(label) | Page::Ending(label) => {
+                panel = panel.child(
+                    div()
+                        .py_6()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(theme::dot(theme::ACCENT))
+                        .child(*label),
                 )
+            }
+            Page::Closed(reason) => {
+                panel = panel
+                    .child(
+                        div()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(*reason),
+                    )
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("close")
+                                .small()
+                                .primary()
+                                .label("关闭窗口")
+                                .on_click(|_, window, _| window.remove_window()),
+                        ),
+                    )
             }
             Page::Terminal(_) => unreachable!(),
         }
         if let Some(error) = self.error {
-            panel = panel.child(div().text_sm().text_color(rgb(0xffa692)).child(error));
+            panel = panel.child(theme::alert(error));
         }
         let center = div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x0b121d))
-            .text_color(rgb(0xe7eff8))
+            .bg(rgb(theme::CANVAS))
+            .text_color(rgb(theme::TEXT))
             .when(matches!(self.page, Page::Form), |root| {
                 root.child(self.sidebar(cx))
             })
@@ -530,6 +666,7 @@ impl Render for EasyCatty {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .p_4()
                     .child(panel),
             );
         if matches!(self.page, Page::Form) && !self.tabs.is_empty() {
@@ -548,6 +685,7 @@ impl Render for EasyCatty {
 
 pub(crate) fn init(cx: &mut App) {
     gpui_component::init(cx);
+    theme::apply(cx);
     // Terminal Tab must take precedence over the form's focus navigation.
     let ctx = Some("EasyCattyTerminal");
     cx.bind_keys([
@@ -572,7 +710,6 @@ fn main() {
     }
     Application::new().run(move |cx| {
         init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()

@@ -149,13 +149,14 @@ impl EasyCatty {
             .and_then(|t| t.connection.as_ref())
             .map(|c| format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port))
             .unwrap_or_else(|| "离线演示".into());
+        let lines = text.lines().count().max(1);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x0b121d))
-            .text_color(rgb(0xe7eff8))
+            .bg(rgb(theme::CANVAS))
+            .text_color(rgb(theme::TEXT))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|ui, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
@@ -164,19 +165,44 @@ impl EasyCatty {
                 cx.stop_propagation();
             }))
             .child(
-                div()
-                    .w(px(610.))
-                    .p_5()
-                    .rounded_xl()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .bg(rgb(0x14202e))
-                    .child(format!("确认粘贴至标签 {id} · {target}"))
+                theme::card_chrome(620.)
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0xffcc80))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pb_2()
+                            .border_b_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("确认粘贴至标签 {id}")),
+                            )
+                            .child(theme::pill(
+                                format!("{lines} 行 · {} 字节", text.len()),
+                                theme::WARN,
+                                theme::WARN_BG,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(target),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgba(theme::WARN_BG))
+                            .border_1()
+                            .border_color(rgba(0xfbbf2448))
+                            .text_xs()
+                            .text_color(rgb(theme::WARN))
                             .child("↵ 将发送回车，可能立即执行命令。⇥ 表示 Tab。"),
                     )
                     .child(
@@ -186,19 +212,33 @@ impl EasyCatty {
                             .max_h(px(280.))
                             .overflow_scroll()
                             .p_3()
-                            .bg(rgb(0x0b121d))
+                            .rounded_lg()
+                            .bg(rgb(theme::CANVAS))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
                             .font_family("Consolas")
+                            .text_xs()
                             .child(text.replace('\t', "⇥").replace('\n', "↵\n")),
                     )
                     .child(
                         div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
                             .flex()
+                            .justify_end()
                             .gap_3()
-                            .child(Button::new("cancel-paste").label("取消 (Esc)").on_click(
-                                cx.listener(|ui, _, w, cx| ui.finish_paste(false, w, cx)),
-                            ))
+                            .child(
+                                Button::new("cancel-paste")
+                                    .small()
+                                    .label("取消 (Esc)")
+                                    .on_click(
+                                        cx.listener(|ui, _, w, cx| ui.finish_paste(false, w, cx)),
+                                    ),
+                            )
                             .child(
                                 Button::new("send-paste")
+                                    .small()
                                     .danger()
                                     .label("确认发送")
                                     .on_click(

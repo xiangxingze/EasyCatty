@@ -59,6 +59,7 @@ impl EasyCatty {
             _ => "选择或新建身份".to_string(),
         };
         Button::new("manage-identities")
+            .small()
             .label(label)
             .on_click(cx.listener(|ui, _, w, cx| {
                 ui.error = ui.book.refresh().err();
@@ -76,18 +77,37 @@ impl EasyCatty {
 
     pub fn identity_panel(&self, cx: &mut Context<Self>) -> Div {
         let b = &self.book;
-        let mut panel = div().flex().flex_col().gap_3().child("身份管理");
+        let mut panel = div().flex().flex_col().gap_3().child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("身份管理"),
+        );
         if let Some(id) = b.removing {
             let mut affected = Vec::new();
-            panel = panel.child("确认删除此身份？关联主机保留，已记住的凭据会清除。");
+            panel = panel.child(theme::alert(
+                "确认删除此身份？关联主机保留，已记住的凭据会清除。",
+            ));
             for h in b.rows.iter().filter(|h| h.identity == Some(id)) {
                 affected.push(h.id);
-                panel = panel.child(div().text_sm().child(format!("{} · {}", h.name, h.label())));
+                panel = panel.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(theme::CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(format!("{} · {}", h.name, h.label())),
+                );
             }
             affected.sort_unstable();
             return panel
                 .child(
                     Button::new("confirm")
+                        .small()
                         .danger()
                         .label(format!("删除身份，影响 {} 台主机", affected.len()))
                         .on_click(cx.listener(move |ui, _, _, cx| {
@@ -101,62 +121,82 @@ impl EasyCatty {
                             cx.notify();
                         })),
                 )
-                .child(Button::new("abort").label("取消").on_click(cx.listener(
-                    |ui, _, _, cx| {
-                        ui.book.removing = None;
-                        cx.notify();
-                    },
-                )));
+                .child(
+                    Button::new("abort")
+                        .small()
+                        .ghost()
+                        .label("取消")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.book.removing = None;
+                            cx.notify();
+                        })),
+                );
         }
         panel = panel
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("back").label("返回").on_click(cx.listener(
-                        |ui, _, _, cx| {
-                            ui.page = Page::Form;
-                            ui.error = None;
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        Button::new("back")
+                            .small()
+                            .label("返回")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.page = Page::Form;
+                                ui.error = None;
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Button::new("unlink")
+                            .small()
+                            .ghost()
                             .label("不绑定 · 手动密码")
                             .on_click(cx.listener(|ui, _, w, cx| ui.bind(None, w, cx))),
                     ),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
                     .child("选择后回到主机表单，保存主机才会写入关联。"),
             );
         for i in &b.identities {
             let id = i.id;
-            let kind = if i.key_path.is_empty() {
-                "密码"
+            let (kind, k_fg, k_bg) = if i.key_path.is_empty() {
+                ("密码", theme::INFO, theme::INFO_BG)
             } else {
-                "加密私钥"
+                ("加密私钥", theme::ACCENT_TEXT, theme::ACCENT_BG)
             };
             panel = panel.child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(theme::CANVAS))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(format!("{} · {} · {}", i.name, i.user, kind)),
+                            .child(format!("{} · {}", i.name, i.user)),
                     )
+                    .child(theme::pill(kind, k_fg, k_bg))
                     .child(
                         Button::new(("bind", id as usize))
+                            .xsmall()
                             .label("选择")
                             .on_click(cx.listener(move |ui, _, w, cx| ui.bind(Some(id), w, cx))),
                     )
                     .child(
                         Button::new(("remove-id", id as usize))
+                            .xsmall()
                             .ghost()
                             .label("删除")
                             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -167,11 +207,13 @@ impl EasyCatty {
             );
         }
         panel
+            .child(theme::divider())
             .child(field("新身份名称", &b.identity_name, 0))
             .child(field("身份用户名", &b.identity_user, 1))
             .child(field("加密 OpenSSH 私钥路径（可选）", &b.key_path, 2))
             .child(
                 Button::new("create-id")
+                    .small()
                     .primary()
                     .label("新建并选择")
                     .on_click(cx.listener(|ui, _, w, cx| {
@@ -205,17 +247,81 @@ impl EasyCatty {
     pub fn pin_panel(&self, old: &Target, new: &Target, cx: &mut Context<Self>) -> Div {
         let old = old.clone();
         let new = new.clone();
-        div().flex().flex_col().gap_3().child("原主机指纹与输入不同，连接已阻止")
-            .child(format!("{} : {}",old.host,old.port))
-            .child(div().text_xs().child(format!("原：{}",old.pin)))
-            .child(div().text_xs().child(format!("新：{}",new.pin)))
-            .child("请先向管理员独立核实。更新会影响同地址和端口的主机，并清除所记凭据，不会自动登录。")
-            .child(Button::new("no-pin").label("取消").on_click(cx.listener(|ui,_,_,cx|{ui.page=Page::Form;cx.notify();})))
-            .child(Button::new("accept-pin").danger().label("已独立核实，更新指纹").on_click(cx.listener(move|ui,_,_,cx|{
-                ui.error=ui.book.library().and_then(|db|db.replace_pin(&old,&new)).and_then(|_|ui.book.refresh()).err();
-                ui.page=Page::Form;
-                cx.notify();
-            })))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(theme::alert("原主机指纹与输入不同，连接已阻止"))
+            .child(
+                div()
+                    .font_family("Consolas")
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT))
+                    .child(format!("{} : {}", old.host, old.port)),
+            )
+            .child(
+                div()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgb(theme::CANVAS))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .font_family("Consolas")
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!("原：{}", old.pin)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme::WARN))
+                            .child(format!("新：{}", new.pin)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("请先向管理员独立核实。更新会影响同地址和端口的主机，并清除所记凭据，不会自动登录。"),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("no-pin")
+                            .small()
+                            .label("取消")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.page = Page::Form;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("accept-pin")
+                            .small()
+                            .danger()
+                            .label("已独立核实，更新指纹")
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.error = ui
+                                    .book
+                                    .library()
+                                    .and_then(|db| db.replace_pin(&old, &new))
+                                    .and_then(|_| ui.book.refresh())
+                                    .err();
+                                ui.page = Page::Form;
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     fn saved_target(&self, cx: &App) -> Option<&Host> {
@@ -225,16 +331,19 @@ impl EasyCatty {
     }
 
     pub fn credential_actions(&self, cx: &mut Context<Self>) -> Div {
-        let mut row = div().flex().gap_2();
+        let mut row = div().flex().items_center().gap_2();
         let Some(h) = self.saved_target(cx) else {
             return row.child(
                 div()
                     .text_xs()
+                    .text_color(rgb(theme::TEXT_DIM))
                     .child("仅本次使用。要记住凭据，请先保存主机。"),
             );
         };
         row = row.child(
             Button::new("remember")
+                .xsmall()
+                .ghost()
                 .label(if self.book.remember {
                     "✓ 登录成功后记住"
                 } else {
@@ -249,29 +358,34 @@ impl EasyCatty {
             row = row
                 .child(
                     Button::new("use")
+                        .xsmall()
                         .label("使用已记凭据")
                         .on_click(cx.listener(|ui, _, _, cx| {
                             ui.error = ui.authenticate(true, cx).err();
                             cx.notify();
                         })),
                 )
-                .child(Button::new("forget").label("忘记").on_click(cx.listener(
-                    |ui, _, _, cx| {
-                        ui.error = ui
-                            .book
-                            .library()
-                            .and_then(|db| {
-                                db.store_secret(
-                                    ui.saved_target(cx).ok_or("请重新选择主机。")?,
-                                    None,
-                                )
-                            })
-                            .and_then(|_| ui.book.refresh())
-                            .err();
-                        ui.book.remember = false;
-                        cx.notify();
-                    },
-                )));
+                .child(
+                    Button::new("forget")
+                        .xsmall()
+                        .ghost()
+                        .label("忘记")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.error = ui
+                                .book
+                                .library()
+                                .and_then(|db| {
+                                    db.store_secret(
+                                        ui.saved_target(cx).ok_or("请重新选择主机。")?,
+                                        None,
+                                    )
+                                })
+                                .and_then(|_| ui.book.refresh())
+                                .err();
+                            ui.book.remember = false;
+                            cx.notify();
+                        })),
+                );
         }
         row
     }
