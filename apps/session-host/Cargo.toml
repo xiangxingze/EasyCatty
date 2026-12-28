@@ -9,7 +9,7 @@ protocol.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 alacritty_terminal = "=0.26.0"
-russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "key-ecdsa", "key-rsa"] }
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "key-encryption"] }
 
 [dev-dependencies]
 rand = "0.10"

@@ -22,6 +22,7 @@ pub struct Fixture {
     pub bash: PathBuf,
     pub dir: PathBuf,
     pub secret: String,
+    pub public_key: Option<russh::keys::PublicKey>,
     pub authenticated: bool,
     pub events: Option<mpsc::Sender<Event>>,
     pub inputs: Arc<AtomicUsize>,
@@ -49,7 +50,26 @@ impl server::Handler for Fixture {
         user: &str,
         password: &str,
     ) -> Result<server::Auth, Self::Error> {
-        if user != "fixture" || password != self.secret || self.authenticated {
+        if self.public_key.is_some()
+            || user != "fixture"
+            || password != self.secret
+            || self.authenticated
+        {
+            return Ok(server::Auth::reject());
+        }
+        self.authenticated = true;
+        Ok(server::Auth::Accept)
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<server::Auth, Self::Error> {
+        if user != "fixture"
+            || self.public_key.as_ref() != Some(key.public_key)
+            || self.authenticated
+        {
             return Ok(server::Auth::reject());
         }
         self.authenticated = true;

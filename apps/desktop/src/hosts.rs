@@ -1,6 +1,8 @@
 use super::*;
 use gpui_component::input::InputEvent;
-use library::{Filter, Host, Library};
+use library::{Filter, Host, Identity, Library};
+#[path = "identity.rs"]
+mod identity;
 
 pub(super) struct Book {
     db: library::Result<Library>,
@@ -15,6 +17,14 @@ pub(super) struct Book {
     favorite: bool,
     deleting: bool,
     pub quick: bool,
+    identities: Vec<Identity>,
+    identity: Option<i64>,
+    identity_name: Entity<InputState>,
+    identity_user: Entity<InputState>,
+    key_path: Entity<InputState>,
+    removing: Option<i64>,
+    pub remember: bool,
+    pub pending: Option<Vec<u8>>,
 }
 
 impl Book {
@@ -45,6 +55,16 @@ impl Book {
             favorite: false,
             deleting: false,
             quick: false,
+            identities: Vec::new(),
+            identity: None,
+            removing: None,
+            remember: false,
+            pending: None,
+            identity_name: cx.new(|cx| InputState::new(window, cx).placeholder("例如：测试环境")),
+            identity_user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
+            key_path: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("留空使用密码；否则填写本机加密私钥路径")
+            }),
         };
         if let Err(e) = book.refresh() {
             book.db = Err(e);
@@ -58,6 +78,7 @@ impl Book {
 
     fn refresh(&mut self) -> library::Result<()> {
         self.rows = self.library()?.hosts()?;
+        self.identities = self.library()?.identities()?;
         Ok(())
     }
 
@@ -81,6 +102,7 @@ impl EasyCatty {
         self.book.deleting = false;
         self.error = None;
         self.book.favorite = self.book.selected().is_some_and(|h| h.favorite);
+        self.book.identity = self.book.selected().and_then(|h| h.identity);
         let h = self.book.selected();
         let port = h.map(|h| h.target.port).unwrap_or(22).to_string();
         for (field, value) in [
@@ -114,6 +136,8 @@ impl EasyCatty {
             tags: self.book.tags.read(cx).value().trim().to_owned(),
             favorite: quick || self.book.favorite,
             recent: 0,
+            identity: self.book.identity,
+            remembered: false,
         };
         let db = self.book.library()?;
         let id = db.save(&h, quick)?;
@@ -131,8 +155,23 @@ impl EasyCatty {
         if t.validate().is_err() {
             return;
         }
-        if let Some(h) = self.book.selected().filter(|h| h.target == t) {
-            self.error = self.book.library().and_then(|db| db.used(h.id)).err();
+        let pending = self.book.pending.take();
+        if let Some(h) = self
+            .book
+            .selected()
+            .filter(|h| h.target == t && h.identity == self.book.identity)
+        {
+            self.error = self
+                .book
+                .library()
+                .and_then(|db| {
+                    db.used(h.id)?;
+                    if let Some(bytes) = pending {
+                        db.store_secret(h, Some(&bytes))?;
+                    }
+                    Ok(())
+                })
+                .err();
         } else {
             self.book.quick = true;
         }
@@ -292,7 +331,13 @@ impl EasyCatty {
                                     .child(div().truncate().text_sm().child(format!(
                                         "{}{}",
                                         if h.favorite { "★ " } else { "" },
-                                        h.name
+                                        if h.identity.is_some_and(|id| {
+                                            !ui.book.identities.iter().any(|i| i.id == id)
+                                        }) {
+                                            format!("⚠ 身份缺失 · {}", h.name)
+                                        } else {
+                                            h.name.clone()
+                                        }
                                     )))
                                     .child(
                                         div()

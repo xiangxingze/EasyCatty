@@ -65,7 +65,7 @@ async fn start(pipe: &mut NamedPipeServer) -> io::Result<Option<ssh::Session>> {
         protocol::send(pipe, &Update::Password).await?;
         match protocol::receive(pipe).await? {
             Request::Cancel => continue,
-            Request::Password(password) => match verified.login(password).await {
+            Request::Authenticate(credential) => match verified.login(credential).await {
                 Ok(session) => return Ok(Some(session)),
                 Err(reason) => error = Some(reason),
             },

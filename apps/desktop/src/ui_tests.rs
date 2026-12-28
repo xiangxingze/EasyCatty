@@ -1,10 +1,12 @@
 //! GPUI uses an in-memory test window. No OS input, network, shell or saved profiles.
+use super::library::{Host, Library};
 use super::{EasyCatty, Page, Request, Root, Screen, Update, mpsc};
 use gpui::{AppContext, EntityInputHandler, TestAppContext, VisualTestContext};
-use protocol::{Direction, Input as Key, Size};
+use protocol::{Credential, Direction, Input as Key, Size};
 
 fn form(
     cx: &mut TestAppContext,
+    db: Library,
 ) -> (
     gpui::Entity<EasyCatty>,
     mpsc::Receiver<Request>,
@@ -14,9 +16,7 @@ fn form(
     let (tx, rx) = mpsc::channel(32);
     let mut view = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let ui = cx.new(|cx| {
-            EasyCatty::with_requests(tx, Ok(super::library::Library::memory()), window, cx)
-        });
+        let ui = cx.new(|cx| EasyCatty::with_requests(tx, Ok(db), window, cx));
         view = Some(ui.clone());
         Root::new(ui, window, cx)
     });
@@ -25,7 +25,7 @@ fn form(
 
 #[gpui::test]
 fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
-    let (view, mut rx, cx) = form(cx);
+    let (view, mut rx, cx) = form(cx, Library::memory());
     let apply = |update, cx: &mut VisualTestContext| {
         cx.update(|w, cx| view.update(cx, |ui, cx| ui.apply(update, w, cx)));
         cx.run_until_parked();
@@ -101,7 +101,7 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn quick_connect_needs_explicit_save_and_selection_restores_target(cx: &mut TestAppContext) {
-    let (view, mut rx, cx) = form(cx);
+    let (view, mut rx, cx) = form(cx, Library::memory());
     cx.update(|w, cx| {
         view.update(cx, |ui, cx| {
             ui.apply(Update::Form(None), w, cx);
@@ -126,4 +126,119 @@ fn quick_connect_needs_explicit_save_and_selection_restores_target(cx: &mut Test
     });
     cx.run_until_parked();
     assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn reopened_library_requires_verified_target_and_explicit_use(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profiles.sqlite3");
+    let db = Library::open(&path).unwrap();
+    let key_path = dir
+        .path()
+        .join("fixture.key")
+        .to_string_lossy()
+        .into_owned();
+    for i in 1..=2 {
+        let id = db
+            .create_identity(
+                &format!("测试{i}"),
+                "fixture",
+                if i == 1 { "" } else { &key_path },
+            )
+            .unwrap();
+        let mut h = Host {
+            id: 0,
+            name: format!("测试{i}"),
+            target: protocol::Target {
+                host: format!("node-{i}.invalid"),
+                port: 22,
+                user: "fixture".into(),
+                pin: format!("SHA256:{}", "A".repeat(43)),
+            },
+            identity: Some(id),
+            remembered: false,
+            recent: 0,
+            favorite: false,
+            group: String::new(),
+            tags: String::new(),
+        };
+        h.id = db.save(&h, false).unwrap();
+        db.store_secret(&h, Some(&super::vault::seal(&h, "test-value").unwrap()))
+            .unwrap();
+    }
+    drop(db);
+    let (view, mut rx, cx) = form(cx, Library::open(&path).unwrap());
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            for id in 1..=2 {
+                ui.apply(Update::Form(None), w, cx);
+                ui.select_host(id, w, cx);
+                assert!(ui.authenticate(true, cx).is_err());
+                assert!(rx.try_recv().is_err());
+                ui.apply(Update::Password, w, cx);
+                assert!(rx.try_recv().is_err());
+                ui.authenticate(true, cx).unwrap();
+                match rx.try_recv().unwrap() {
+                    Request::Authenticate(Credential::Password(value)) => {
+                        assert!(id == 1 && value == "test-value")
+                    }
+                    Request::Authenticate(Credential::EncryptedKey { path, passphrase }) => {
+                        assert!(id == 2 && path == key_path && passphrase == "test-value")
+                    }
+                    _ => panic!("wrong request"),
+                }
+            }
+            ui.apply(Update::Form(None), w, cx);
+            let h = ui.book.library().unwrap().hosts().unwrap().remove(0);
+            ui.book
+                .library()
+                .unwrap()
+                .store_secret(&h, Some(b"damaged"))
+                .unwrap();
+            ui.select_host(h.id, w, cx);
+            ui.apply(Update::Password, w, cx);
+            assert!(ui.authenticate(true, cx).is_err());
+            assert!(rx.try_recv().is_err());
+            assert_eq!(ui.book.library().unwrap().hosts().unwrap().len(), 2);
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn only_successful_explicit_remember_writes_credentials(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(Update::Form(None), w, cx);
+            ui.host
+                .update(cx, |f, cx| f.set_value("example.invalid", w, cx));
+            ui.user.update(cx, |f, cx| f.set_value("fixture", w, cx));
+            ui.pin.update(cx, |f, cx| {
+                f.set_value(format!("SHA256:{}", "A".repeat(43)), w, cx)
+            });
+            ui.save_host(false, cx).unwrap();
+            for success in [false, true] {
+                ui.apply(Update::Password, w, cx);
+                assert!(!ui.book.remember);
+                ui.book.remember = true;
+                let Page::Password(f) = &ui.page else {
+                    panic!()
+                };
+                f.update(cx, |s, cx| s.set_value("transient", w, cx));
+                ui.authenticate(false, cx).unwrap();
+                assert!(matches!(rx.try_recv(), Ok(Request::Authenticate(_))));
+                assert!(!ui.book.library().unwrap().hosts().unwrap()[0].remembered);
+                if success {
+                    ui.logged_in(cx);
+                } else {
+                    ui.apply(Update::Form(Some(protocol::Failure::Rejected)), w, cx);
+                }
+                assert_eq!(
+                    ui.book.library().unwrap().hosts().unwrap()[0].remembered,
+                    success
+                );
+            }
+        })
+    });
 }

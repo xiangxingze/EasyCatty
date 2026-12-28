@@ -7,7 +7,7 @@ use russh::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Echo(Arc<AtomicUsize>);
+struct Echo(Arc<AtomicUsize>, Option<russh::keys::PublicKey>);
 impl server::Handler for Echo {
     type Error = russh::Error;
 
@@ -18,6 +18,19 @@ impl server::Handler for Echo {
     ) -> Result<server::Auth, Self::Error> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(if password == "fixture" {
+            server::Auth::Accept
+        } else {
+            server::Auth::reject()
+        })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<server::Auth, Self::Error> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(if self.1.as_ref() == Some(key.public_key) {
             server::Auth::Accept
         } else {
             server::Auth::reject()
@@ -68,7 +81,11 @@ impl server::Handler for Echo {
     }
 }
 
-async fn handshake(trusted: bool, auth: Arc<AtomicUsize>) -> Result<Verified, russh::Error> {
+async fn handshake(
+    trusted: bool,
+    auth: Arc<AtomicUsize>,
+    public: Option<russh::keys::PublicKey>,
+) -> Result<Verified, russh::Error> {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let pin = if trusted {
         key.public_key().fingerprint(HashAlg::Sha256).to_string()
@@ -79,7 +96,7 @@ async fn handshake(trusted: bool, auth: Arc<AtomicUsize>) -> Result<Verified, ru
     config.keys.push(key);
     let (local, peer) = tokio::io::duplex(65536);
     tokio::spawn(async move {
-        if let Ok(session) = server::run_stream(Arc::new(config), peer, Echo(auth)).await {
+        if let Ok(session) = server::run_stream(Arc::new(config), peer, Echo(auth, public)).await {
             let _ = session.await;
         }
     });
@@ -94,7 +111,7 @@ async fn handshake(trusted: bool, auth: Arc<AtomicUsize>) -> Result<Verified, ru
 #[tokio::test]
 async fn pin_mismatch_stops_before_authentication() {
     let auth = Arc::new(AtomicUsize::new(0));
-    let result = timeout(Duration::from_secs(8), handshake(false, auth.clone()))
+    let result = timeout(Duration::from_secs(8), handshake(false, auth.clone(), None))
         .await
         .unwrap();
     assert!(matches!(result, Err(russh::Error::UnknownKey)));
@@ -105,9 +122,9 @@ async fn pin_mismatch_stops_before_authentication() {
 async fn pinned_ssh_opens_one_pty_and_echoes_utf8() {
     let auth = Arc::new(AtomicUsize::new(0));
     timeout(Duration::from_secs(8), async {
-        let verified = handshake(true, auth.clone()).await.unwrap();
+        let verified = handshake(true, auth.clone(), None).await.unwrap();
         let mut session = verified
-            .login("fixture".into())
+            .login(Credential::Password("fixture".into()))
             .await
             .unwrap_or_else(|_| panic!("login failed"));
         session.channel.data_bytes("测试".as_bytes()).await.unwrap();
@@ -124,10 +141,13 @@ async fn pinned_ssh_opens_one_pty_and_echoes_utf8() {
 #[tokio::test]
 async fn rejected_password_does_not_retry() {
     let auth = Arc::new(AtomicUsize::new(0));
-    let verified = handshake(true, auth.clone()).await.unwrap();
-    let result = timeout(Duration::from_secs(6), verified.login("wrong".into()))
-        .await
-        .unwrap();
+    let verified = handshake(true, auth.clone(), None).await.unwrap();
+    let result = timeout(
+        Duration::from_secs(6),
+        verified.login(Credential::Password("wrong".into())),
+    )
+    .await
+    .unwrap();
     assert!(matches!(result, Err(Failure::Rejected)));
     assert_eq!(auth.load(Ordering::Relaxed), 1);
 }
@@ -154,14 +174,14 @@ async fn lost_tcp_connection_ends_session_without_relogin() {
     let _server = server::run_stream(
         Arc::new(cfg),
         TcpStream::from_std(sock).unwrap(),
-        Echo(auth.clone()),
+        Echo(auth.clone(), None),
     )
     .await
     .unwrap();
     let Ok(verified) = connecting.await.unwrap() else {
         panic!("handshake")
     };
-    let Ok(ssh) = verified.login("fixture".into()).await else {
+    let Ok(ssh) = verified.login(Credential::Password("fixture".into())).await else {
         panic!("login")
     };
     let (tx, rx) = mpsc::channel(8);
@@ -197,4 +217,40 @@ async fn silent_tcp_peer_times_out() {
     let connecting = tokio::spawn(Verified::connect(target));
     let (_socket, _) = listener.accept().await.unwrap();
     assert!(matches!(connecting.await.unwrap(), Err(Failure::Timeout)));
+}
+
+#[tokio::test]
+async fn encrypted_key_login_and_local_unlock_failure() {
+    use russh::keys::ssh_key::LineEnding;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("fixture.key");
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let secret = format!("{:032x}", rand::random::<u128>());
+    let file = key
+        .encrypt(&mut rand::rng(), &secret)
+        .unwrap()
+        .to_openssh(LineEnding::LF)
+        .unwrap();
+    std::fs::write(&path, file.as_bytes()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for valid in [false, true] {
+        let verified = handshake(true, calls.clone(), Some(key.public_key().clone()))
+            .await
+            .unwrap();
+        let choice = Credential::EncryptedKey {
+            path: path.to_str().unwrap().to_owned(),
+            passphrase: if valid {
+                secret.clone()
+            } else {
+                "wrong".into()
+            },
+        };
+        let login = verified.login(choice).await;
+        if valid {
+            assert!(login.is_ok());
+        } else {
+            assert!(matches!(login, Err(Failure::KeyFile)));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), usize::from(valid));
+    }
 }

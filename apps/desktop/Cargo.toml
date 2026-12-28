@@ -12,6 +12,9 @@ gpui-component = "=0.5.1"
 async-channel = "2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
+windows-sys = { workspace = true, features = ["Win32_Security_Cryptography"] }
+zeroize = "1"
+
 [dev-dependencies]
 tempfile = "3"
 gpui = { version = "=0.2.2", default-features = false, features = ["test-support"] }

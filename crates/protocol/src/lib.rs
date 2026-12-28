@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 pub const BACKGROUND: u32 = 0x0b121d;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -75,10 +75,16 @@ impl Target {
 pub enum Request {
     Demo,
     Connect(Target),
-    Password(String),
+    Authenticate(Credential),
     Cancel,
     Key(Input),
     End,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Credential {
+    Password(String),
+    EncryptedKey { path: String, passphrase: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,6 +119,7 @@ pub enum Failure {
     Unreachable,
     Timeout,
     Rejected,
+    KeyFile,
     Shell,
 }
 

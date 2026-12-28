@@ -1,4 +1,4 @@
-//! Opt-in test: --bash <Git-for-Windows bash.exe> [--soak]. No user SSH configuration.
+//! Opt-in test: --bash <Git-for-Windows bash.exe> [--soak] [--key]. No user SSH configuration.
 #[path = "loopback/server.rs"]
 mod fixture;
 use fixture::Fixture;
@@ -39,13 +39,15 @@ async fn main() {
     }
     let bash = PathBuf::from(args.next().expect("absolute Git Bash path"));
     assert!(bash.is_absolute() && bash.is_file());
-    let soak = args.next().as_deref() == Some("--soak");
-    timeout(Duration::from_secs(285), run(bash, soak))
+    let opts: Vec<_> = args.collect();
+    let soak = opts.iter().any(|arg| arg == "--soak");
+    let use_key = opts.iter().any(|arg| arg == "--key");
+    timeout(Duration::from_secs(285), run(bash, soak, use_key))
         .await
         .expect("SSH test timeout");
 }
 
-async fn run(bash: PathBuf, soak: bool) {
+async fn run(bash: PathBuf, soak: bool, use_key: bool) {
     let me = env::current_exe().unwrap();
     let temp = tempfile::tempdir_in(me.parent().unwrap()).unwrap();
     let dir = temp.path();
@@ -66,7 +68,18 @@ async fn run(bash: PathBuf, soak: bool) {
     let port = listener.local_addr().unwrap().port();
     let secret = format!("{:032x}", rand::random::<u128>());
     let inputs = Arc::new(AtomicUsize::new(0));
+    let public_key = use_key.then(|| {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let locked = key
+            .encrypt(&mut rand::rng(), &secret)
+            .unwrap()
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap();
+        fs::write(dir.join("fixture.key"), locked.as_bytes()).unwrap();
+        key.public_key().clone()
+    });
     let fixture = Fixture {
+        public_key,
         dir: dir.into(),
         bash,
         secret: secret.clone(),
@@ -87,6 +100,7 @@ async fn run(bash: PathBuf, soak: bool) {
     let mut host = Command::new(host)
         .current_dir(dir)
         .env("EC_PORT", port.to_string())
+        .env("EC_KEY", if use_key { "yes" } else { "no" })
         .env("EC_PIN", &pin)
         .env("EC_FIXTURE", &secret)
         .stdin(Stdio::piped())
@@ -136,8 +150,8 @@ async fn run(bash: PathBuf, soak: bool) {
         .unwrap();
     assert!(!String::from_utf8_lossy(&tail).contains(&secret));
     assert!(status.success());
-    // The isolated working directory has no configuration, logs or credential files.
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+    // The application added no profile, log or credential files.
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3 + usize::from(use_key));
     timeout(Duration::from_secs(5), server)
         .await
         .expect("SSH not released")
@@ -178,7 +192,21 @@ async fn peer(pid: u32) {
         };
         send(&mut p, &Request::Connect(target)).await.unwrap();
         assert!(matches!(receive(&mut p).await.unwrap(), Update::Password));
-        send(&mut p, &Request::Password(env::var("EC_FIXTURE").unwrap()))
+        let value = env::var("EC_FIXTURE").unwrap();
+        let credential = if env::var("EC_KEY").unwrap() == "yes" {
+            protocol::Credential::EncryptedKey {
+                path: env::current_dir()
+                    .unwrap()
+                    .join("fixture.key")
+                    .to_str()
+                    .unwrap()
+                    .into(),
+                passphrase: value,
+            }
+        } else {
+            protocol::Credential::Password(value)
+        };
+        send(&mut p, &Request::Authenticate(credential))
             .await
             .unwrap();
         frame(&mut p, "EC_READY").await;

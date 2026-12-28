@@ -1,9 +1,9 @@
 use crate::SharedTerminal;
 use anyhow::{Result, bail};
-use protocol::{Failure, Input, Size, Target};
+use protocol::{Credential, Failure, Input, Size, Target};
 use russh::{
     Channel, ChannelMsg, client,
-    keys::{HashAlg, PublicKeyOrCertificate},
+    keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
@@ -62,16 +62,44 @@ impl Verified {
         })
     }
 
-    pub async fn login(mut self, password: String) -> Result<Session, Failure> {
-        if password.is_empty() || password.len() > 4096 {
-            return Err(Failure::Invalid);
-        }
+    pub async fn login(mut self, credential: Credential) -> Result<Session, Failure> {
         timeout(Duration::from_secs(30), async {
-            let result = self
-                .connection
-                .authenticate_password(self.user, password)
-                .await
-                .map_err(|_| Failure::Unreachable)?;
+            let result = match credential {
+                Credential::Password(password) => {
+                    if password.is_empty() || password.len() > 4096 {
+                        return Err(Failure::Invalid);
+                    }
+                    self.connection
+                        .authenticate_password(self.user, password)
+                        .await
+                }
+                Credential::EncryptedKey { path, passphrase } => {
+                    let key = tokio::task::spawn_blocking(move || unlock(path, passphrase))
+                        .await
+                        .map_err(|_| Failure::KeyFile)??;
+                    let hash = if key.algorithm().is_rsa() {
+                        let hash = self
+                            .connection
+                            .best_supported_rsa_hash()
+                            .await
+                            .map_err(|_| Failure::Unreachable)?;
+                        Some(match hash {
+                            Some(Some(alg)) => alg,
+                            None => HashAlg::Sha256,
+                            Some(None) => return Err(Failure::Rejected),
+                        })
+                    } else {
+                        None
+                    };
+                    self.connection
+                        .authenticate_publickey(
+                            self.user,
+                            PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                        )
+                        .await
+                }
+            }
+            .map_err(|_| Failure::Unreachable)?;
             if !result.success() {
                 return Err(Failure::Rejected);
             }
@@ -103,6 +131,29 @@ impl Verified {
         .await
         .map_err(|_| Failure::Timeout)?
     }
+}
+
+// Only a locally selected, passphrase-encrypted OpenSSH key is accepted.
+// No agent, implicit default identity, or password fallback.
+fn unlock(path: String, passphrase: String) -> Result<PrivateKey, Failure> {
+    use std::path::{Component, Path, Prefix};
+    let path = Path::new(&path);
+    if !path.is_absolute()
+        || !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        || passphrase.is_empty()
+        || passphrase.len() > 4096
+    {
+        return Err(Failure::KeyFile);
+    }
+    let metadata = path.metadata().map_err(|_| Failure::KeyFile)?;
+    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+        return Err(Failure::KeyFile);
+    }
+    let key = PrivateKey::read_openssh_file(path).map_err(|_| Failure::KeyFile)?;
+    if !key.is_encrypted() {
+        return Err(Failure::KeyFile);
+    }
+    key.decrypt(passphrase).map_err(|_| Failure::KeyFile)
 }
 
 impl Session {

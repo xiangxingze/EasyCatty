@@ -5,6 +5,7 @@ mod library;
 mod terminal;
 #[cfg(test)]
 mod ui_tests;
+mod vault;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -42,6 +43,8 @@ async fn bridge(
 
 enum Page {
     Form,
+    Identities,
+    PinChange(Target, Target),
     Waiting(&'static str),
     Password(Entity<InputState>),
     Terminal(Screen),
@@ -131,12 +134,17 @@ impl EasyCatty {
         }
         self.page = match update {
             Update::Form(failure) => {
+                self.book.remember = false;
+                self.book.pending = None;
                 self.error = failure.map(|f| match f {
                     Failure::Invalid => "连接信息格式不正确。",
                     Failure::Untrusted => "主机指纹不匹配，已停止连接。请通过可信渠道核对。",
                     Failure::Unreachable => "无法建立 SSH 连接，请检查目标、端口和网络。",
                     Failure::Timeout => "连接超时，请稍后重试。",
-                    Failure::Rejected => "服务器拒绝了密码登录，请检查账号或认证方式。",
+                    Failure::Rejected => "服务器拒绝了登录，请检查账号或认证方式。",
+                    Failure::KeyFile => {
+                        "加密私钥不可用。请核对本机 OpenSSH 密钥路径及口令，未改用密码。"
+                    }
                     Failure::Shell => "服务器未接受交互终端请求。",
                 });
                 self.host.update(cx, |s, cx| s.focus(window, cx));
@@ -146,7 +154,7 @@ impl EasyCatty {
                 let password = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
-                        .placeholder("本次登录使用，不保存")
+                        .placeholder("默认仅本次登录使用")
                 });
                 password.update(cx, |s, cx| s.focus(window, cx));
                 Page::Password(password)
@@ -181,8 +189,15 @@ impl EasyCatty {
 
     fn connect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         let target = self.target(cx);
+        if let Some(old) = self.book.pin_change(&target) {
+            self.error = None;
+            self.page = Page::PinChange(old, target);
+            cx.notify();
+            return;
+        }
         if let Err(error) = target
             .validate()
+            .and_then(|_| self.book.check_identity(&target))
             .and_then(|_| self.book.library()?.check_pin(&target))
         {
             self.error = Some(error);
@@ -193,16 +208,8 @@ impl EasyCatty {
     }
 
     fn login(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Page::Password(password) = &self.page else {
-            return;
-        };
-        let value = password.read(cx).value().to_string();
-        if value.is_empty() {
-            self.error = Some("请输入密码。");
-            cx.notify();
-            return;
-        }
-        self.submit(Request::Password(value), "正在登录…", cx);
+        self.error = self.authenticate(false, cx).err();
+        cx.notify();
     }
 }
 
@@ -272,6 +279,7 @@ impl Render for EasyCatty {
                             .child(field("端口", &self.port, 1).w(px(92.))),
                     )
                     .child(field("用户名", &self.user, 2))
+                    .child(self.identity_button(cx))
                     .child(field("可信主机指纹", &self.pin, 3))
                     .child(
                         div()
@@ -285,7 +293,7 @@ impl Render for EasyCatty {
                         div()
                             .text_xs()
                             .text_color(rgb(0x99adc3))
-                            .child("请向服务器管理员核实指纹。验证通过后才会要求输入密码。"),
+                            .child("请向管理员独立核实指纹。验证通过后才允许使用凭据。"),
                     )
                     .child(
                         div()
@@ -305,6 +313,8 @@ impl Render for EasyCatty {
                             ),
                     );
             }
+            Page::Identities => panel = panel.child(self.identity_panel(cx)),
+            Page::PinChange(old, new) => panel = panel.child(self.pin_panel(old, new, cx)),
             Page::Password(password) => {
                 panel = panel
                     .child(div().text_color(rgb(0x5ee6be)).child("主机指纹已核实"))
@@ -314,7 +324,8 @@ impl Render for EasyCatty {
                         self.host.read(cx).value(),
                         self.port.read(cx).value()
                     ))
-                    .child(field("登录密码", password, 0))
+                    .child(field(self.book.secret_label(), password, 0))
+                    .child(self.credential_actions(cx))
                     .child(
                         div()
                             .flex()
