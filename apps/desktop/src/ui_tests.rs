@@ -652,3 +652,29 @@ fn transfer_needs_two_open_folders_and_a_fresh_confirmation(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(rx.try_recv().is_err());
 }
+
+#[gpui::test]
+fn recovery_stops_login_and_report_contains_only_categories(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    cx.update(|w,cx|view.update(cx, |ui,cx| {
+        ui.host.update(cx, |f,cx| f.set_value("private.invalid",w,cx));
+        ui.user.update(cx, |f,cx| f.set_value("sensitive",w,cx));
+        ui.pin.update(cx,|f,cx| f.set_value(format!("SHA256:{}", "A".repeat(43)),w,cx));
+        assert!(ui.target(cx).validate().is_ok());
+        ui.apply(Update::Form(Some(protocol::Failure::Rejected)),w,cx);
+        ui.book.load(Err("synthetic database failure"));
+        ui.apply(Update::Form(None),w,cx);
+        assert!(matches!(ui.page, Page::Maintenance));
+        assert_eq!(ui.diagnostics(),format!("EasyCatty {} windows-x64\nlibrary=unavailable\nlast_login_error=Some(Rejected)\ntransfer_error=None\n",env!("CARGO_PKG_VERSION")));
+    }));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-library").is_some());
+    let back = cx.debug_bounds("maintenance-back").unwrap();
+    cx.simulate_click(back.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(matches!(view.read(cx).page, Page::Form)));
+    let connect = cx.debug_bounds("connect-0").unwrap();
+    cx.simulate_click(connect.center(), Default::default());
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+}

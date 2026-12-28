@@ -25,6 +25,9 @@ fn main() {
         let view = cx.new(|cx| app::EasyCatty::new(pid, w, cx));
         Root::new(view, w, cx)
     });
+    if env::var("EC_TEST_RECOVERY").as_deref() == Ok("yes") {
+        return recovery(cx);
+    }
     if env::var("EC_DAILY").as_deref() == Ok("yes") {
         return daily(cx);
     }
@@ -132,4 +135,40 @@ fn daily(cx: &mut gpui::VisualTestContext) {
     click(cx, "exit");
     fs::write(dir.join("detached"), b"ok").unwrap();
     click(cx, "detach");
+}
+
+fn recovery(cx: &mut gpui::VisualTestContext) {
+    use std::fs;
+    let root = env::current_dir().unwrap().join("EasyCatty");
+    let src = root.join("library.sqlite3");
+    // Fixture directory is disposable. Never open the Windows user's existing profiles.
+    assert_eq!(fs::read(&src).unwrap(), b"test-broken");
+    wait(cx, "retry-library");
+    click(cx, "report");
+    assert!(
+        fs::read_to_string(root.join("diagnostics.txt"))
+            .unwrap()
+            .contains("library=unavailable")
+    );
+    fs::rename(&src, root.join("original.fixture")).unwrap();
+    drop(library::Library::open(&src).unwrap());
+    click(cx, "retry-library");
+    click(cx, "maintenance");
+    click(cx, "restore");
+    click(cx, "profile-1");
+    click(cx, "connect-0");
+    wait(cx, "host-search");
+    let db = library::Library::open(&src).unwrap();
+    let rows = db.hosts().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].identity == Some(0) && !rows[0].remembered && rows[0].favorite);
+    fs::rename(root.join("hosts.json"), root.join("imported.fixture")).unwrap();
+    click(cx, "maintenance");
+    click(cx, "export");
+    assert!(
+        fs::read_to_string(root.join("hosts.json"))
+            .unwrap()
+            .contains("fixture.invalid")
+    );
+    fs::write(root.join("recovery-ok"), b"ok").unwrap();
 }

@@ -3,6 +3,8 @@ use gpui_component::input::InputEvent;
 use library::{Filter, Host, Identity, Library};
 #[path = "identity.rs"]
 mod identity;
+#[path = "maintenance.rs"]
+mod maintenance;
 
 pub(super) struct Book {
     db: library::Result<Library>,
@@ -43,7 +45,7 @@ impl Book {
         })
         .detach();
         let mut book = Self {
-            db,
+            db: Err("主机库未打开。"),
             rows: vec![],
             selected: 0,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("默认使用主机地址")),
@@ -66,10 +68,17 @@ impl Book {
                 InputState::new(window, cx).placeholder("留空使用密码；否则填写本机加密私钥路径")
             }),
         };
-        if let Err(e) = book.refresh() {
-            book.db = Err(e);
-        }
+        book.load(db);
         book
+    }
+
+    pub fn load(&mut self, db: library::Result<Library>) {
+        self.db = db;
+        if let Err(e) = self.refresh() {
+            self.rows.clear();
+            self.identities.clear();
+            self.db = Err(e);
+        }
     }
 
     pub fn library(&self) -> library::Result<&Library> {
@@ -356,7 +365,17 @@ impl EasyCatty {
                     .debug_selector(|| "host-search".into())
                     .child(Input::new(&book.search)),
             )
-            .child(tabs);
+            .child(tabs)
+            .child(
+                Button::new("maintenance")
+                    .label("备份、恢复与诊断")
+                    .debug_selector(|| "maintenance".into())
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        ui.error = None;
+                        ui.page = Page::Maintenance;
+                        cx.notify();
+                    })),
+            );
         if let Err(e) = book.db {
             return left.child(div().text_sm().text_color(rgb(0xffa692)).child(e));
         }

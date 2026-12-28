@@ -22,3 +22,5 @@ known_hosts*
 *.local.*
 /profiles/
 /secrets/
+hosts.json
+diagnostics.txt

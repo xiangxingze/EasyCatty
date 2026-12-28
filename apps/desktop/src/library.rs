@@ -2,6 +2,9 @@
 use protocol::Target;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
+#[path = "backup.rs"]
+mod backup;
+pub(crate) use backup::write_new;
 
 pub struct Library(Connection);
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -69,73 +72,110 @@ impl Host {
 }
 
 impl Library {
-    pub fn local() -> Result<Self> {
+    pub fn local_dir() -> Result<std::path::PathBuf> {
         let root = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or(READ)?;
         let dir = root.join("EasyCatty");
         std::fs::create_dir_all(&dir).map_err(|_| WRITE)?;
-        Self::open(&dir.join("library.sqlite3"))
+        Ok(dir)
+    }
+
+    pub fn local() -> Result<Self> {
+        Self::open(&Self::local_dir()?.join("library.sqlite3"))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let exists = path.try_exists().map_err(|_| READ)?;
-        let db = Connection::open(path).map_err(|_| READ)?;
-        Self::init(db, exists)
+        if !path.try_exists().map_err(|_| READ)? {
+            // Never replace an interrupted database with an empty one.
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_owned();
+                sidecar.push(suffix);
+                if Path::new(&sidecar).try_exists().map_err(|_| READ)? {
+                    return Err(READ);
+                }
+            }
+            let tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or(WRITE)?)
+                .map_err(|_| WRITE)?
+                .into_temp_path();
+            Self::create(&Connection::open(&tmp).map_err(|_| WRITE)?)?;
+            tmp.persist_noclobber(path).map_err(|_| WRITE)?;
+        }
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| READ)?;
+        let app: i32 = db
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .map_err(|_| READ)?;
+        let version: i32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| READ)?;
+        if app != 1162040321 || !matches!(version, 1 | 2) {
+            return Err(READ);
+        }
+        if version == 1 {
+            Self::migrate(&db, path)?.commit().map_err(|_| WRITE)?;
+        }
+        Ok(Self(db))
     }
 
     #[cfg(test)]
     pub fn memory() -> Self {
-        Self::init(Connection::open_in_memory().unwrap(), false).unwrap()
+        let db = Connection::open_in_memory().unwrap();
+        Self::create(&db).unwrap();
+        Self(db)
     }
 
-    fn init(db: Connection, exists: bool) -> Result<Self> {
-        let version = if !exists {
-            db.execute_batch(
-                "BEGIN IMMEDIATE;
-                CREATE TABLE hosts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL, address TEXT COLLATE NOCASE NOT NULL,
-                    port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
-                    username TEXT NOT NULL, pin TEXT NOT NULL,
-                    group_name TEXT NOT NULL, tags TEXT NOT NULL,
-                    favorite INTEGER NOT NULL, recent INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX host_address ON hosts(address,port);
-                PRAGMA application_id = 1162040321;
-                PRAGMA user_version = 1;
-                COMMIT;",
-            )
-            .map_err(|_| WRITE)?;
-            1
-        } else {
-            let app: i32 = db
-                .query_row("PRAGMA application_id", [], |r| r.get(0))
-                .map_err(|_| READ)?;
-            let version: i32 = db
-                .query_row("PRAGMA user_version", [], |r| r.get(0))
-                .map_err(|_| READ)?;
-            if app != 1162040321 || !matches!(version, 1 | 2) {
-                return Err(READ);
-            }
-            version
-        };
-        if version == 1 {
-            db.execute_batch(
-                "BEGIN IMMEDIATE;
-                CREATE TABLE identities(
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
-                    username TEXT NOT NULL, key_path TEXT NOT NULL
-                );
-                ALTER TABLE hosts ADD COLUMN identity_id INTEGER;
-                ALTER TABLE hosts ADD COLUMN protected BLOB;
-                PRAGMA user_version = 2;
-                COMMIT;",
-            )
-            .map_err(|_| WRITE)?;
+    const SCHEMA_V1: &str = "CREATE TABLE hosts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL, address TEXT COLLATE NOCASE NOT NULL,
+        port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),
+        username TEXT NOT NULL, pin TEXT NOT NULL,
+        group_name TEXT NOT NULL, tags TEXT NOT NULL,
+        favorite INTEGER NOT NULL, recent INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX host_address ON hosts(address,port);
+    PRAGMA application_id = 1162040321;
+    PRAGMA user_version = 1;";
+
+    const UPGRADE: &str = "CREATE TABLE identities(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+        username TEXT NOT NULL, key_path TEXT NOT NULL
+    );
+    ALTER TABLE hosts ADD COLUMN identity_id INTEGER;
+    ALTER TABLE hosts ADD COLUMN protected BLOB;
+    PRAGMA user_version = 2;";
+
+    fn create(db: &Connection) -> Result<()> {
+        let tx = db.unchecked_transaction().map_err(|_| WRITE)?;
+        tx.execute_batch(Self::SCHEMA_V1).map_err(|_| WRITE)?;
+        tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
+    fn migrate<'a>(db: &'a Connection, path: &Path) -> Result<rusqlite::Transaction<'a>> {
+        const BACKUP: &str = "迁移前备份失败，请检查磁盘空间和权限后重试。";
+        let tmp = tempfile::Builder::new()
+            .prefix("before-migration-")
+            .suffix(".sqlite3")
+            .tempfile_in(path.parent().ok_or(BACKUP)?)
+            .map_err(|_| BACKUP)?
+            .into_temp_path();
+        db.backup(rusqlite::MAIN_DB, &tmp, None::<fn(_)>)
+            .map_err(|_| BACKUP)?;
+        let copy = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| BACKUP)?;
+        let check: String = copy
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(|_| BACKUP)?;
+        if check != "ok" {
+            return Err(BACKUP);
         }
-        Ok(Self(db))
+        drop(copy);
+        tmp.keep().map_err(|_| BACKUP)?;
+        let tx = db.unchecked_transaction().map_err(|_| WRITE)?;
+        tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
+        Ok(tx)
     }
 
     pub fn hosts(&self) -> Result<Vec<Host>> {
@@ -187,6 +227,17 @@ impl Library {
     }
 
     pub fn save(&self, h: &Host, mark_recent: bool) -> Result<i64> {
+        let tx = self.0.unchecked_transaction().map_err(|_| WRITE)?;
+        let id = self.write_host(h)?;
+        if mark_recent {
+            self.used(id)?;
+        }
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(id)
+    }
+
+    fn write_host(&self, h: &Host) -> Result<i64> {
+        let tx = &self.0;
         let t = &h.target;
         t.validate()?;
         if h.name.trim().is_empty()
@@ -196,7 +247,6 @@ impl Library {
         {
             return Err("请填写主机名称，并检查名称、分组和标签的长度。");
         }
-        let tx = self.0.unchecked_transaction().map_err(|_| WRITE)?;
         self.check_pin(t)?;
         if let Some(id) = h.identity {
             let exists = tx
@@ -237,10 +287,6 @@ impl Library {
             }
             h.id
         };
-        if mark_recent {
-            self.used(id)?;
-        }
-        tx.commit().map_err(|_| WRITE)?;
         Ok(id)
     }
 
@@ -423,6 +469,167 @@ mod tests {
             list.iter()
                 .any(|h| h.id == 201 && h.name == "改名" && h.favorite && h.recent > 0)
         );
+    }
+
+    #[test]
+    fn interrupted_migration_and_full_disk_keep_v1_recoverable() {
+        use std::process::Command;
+        let name = "migration-test.sqlite3";
+        if std::env::var_os("EC_TEST_MIGRATION_CHILD").is_some() {
+            // Exit mid-transaction without running destructors, as on a hard stop.
+            let db = Connection::open_with_flags(name, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .unwrap();
+            let _tx = Library::migrate(&db, &std::env::current_dir().unwrap().join(name)).unwrap();
+            std::process::exit(73);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(Library::SCHEMA_V1).unwrap();
+        let h = sample(0);
+        db.execute(
+            "INSERT INTO hosts(name,address,port,username,pin,group_name,tags,favorite)
+            VALUES(?,?,?,?,?,?,?,?)",
+            params![
+                h.name,
+                h.target.host,
+                h.target.port,
+                h.target.user,
+                h.target.pin,
+                h.group,
+                h.tags,
+                h.favorite
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let code = Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path())
+            .env("EC_TEST_MIGRATION_CHILD", "yes")
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .status()
+            .unwrap();
+        assert_eq!(code.code(), Some(73));
+        let snapshot = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("before-migration-")
+            })
+            .unwrap()
+            .path();
+        let check = |db: &Connection| {
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                db.query_row("SELECT name FROM hosts", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                h.name
+            );
+            assert_eq!(
+                db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+        };
+        check(&Connection::open(&snapshot).unwrap());
+        let db = Connection::open(&path).unwrap();
+        check(&db);
+        // Prevent SQLite allocating a single additional page, without filling the drive.
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.pragma_update(None, "max_page_count", pages).unwrap();
+        assert!(matches!(Library::migrate(&db, &path), Err(WRITE)));
+        check(&db);
+        drop(db);
+        for src in [&path, &snapshot] {
+            let restored = Library::open(src).unwrap();
+            let rows = restored.hosts().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].target == h.target && rows[0].favorite);
+        }
+        let missing = dir.path().join("missing.sqlite3");
+        std::fs::write(dir.path().join("missing.sqlite3-journal"), b"fixture").unwrap();
+        assert!(Library::open(&missing).is_err() && !missing.exists());
+    }
+
+    #[test]
+    fn portable_backup_excludes_credentials_and_never_reuses_identity_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+        let db = Library::open(&dir.path().join("source.sqlite3")).unwrap();
+        let key = dir.path().join("not-exported.key");
+        let identity = db
+            .create_identity("local-only", "fixture", key.to_str().unwrap())
+            .unwrap();
+        let mut h = sample(0);
+        h.identity = Some(identity);
+        h.id = db.save(&h, true).unwrap();
+        let value = "synthetic-nonportable-value";
+        let blob = crate::vault::seal(&h, value).unwrap();
+        db.store_secret(&h, Some(&blob)).unwrap();
+        db.save(&sample(1), false).unwrap();
+        db.export(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let json = std::str::from_utf8(&bytes).unwrap();
+        for private in [
+            value,
+            "protected",
+            "local-only",
+            "not-exported.key",
+            "key_path",
+            "identity_id",
+        ] {
+            assert!(!json.contains(private));
+        }
+        assert!(!bytes.windows(blob.len()).any(|b| b == blob));
+        db.remove(h.id).unwrap();
+        assert!(db.export(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let new_path = dir.path().join("destination.sqlite3");
+        let other = Library::open(&new_path).unwrap();
+        assert_eq!(
+            identity,
+            other.create_identity("unrelated", "fixture", "").unwrap()
+        );
+        let bad = dir.path().join("bad.json");
+        for invalid in [
+            json.replace("node-1.invalid", "bad address"),
+            json.replace("node-1.invalid", "node-0.invalid").replacen(
+                &h.target.pin,
+                &format!("SHA256:{}", "B".repeat(43)),
+                1,
+            ),
+            json.replace("\"easycatty\": 1", "\"easycatty\": 2"),
+        ] {
+            std::fs::write(&bad, invalid).unwrap();
+            assert!(other.import(&bad).is_err());
+            assert!(other.hosts().unwrap().is_empty());
+        }
+        other.import(&path).unwrap();
+        assert!(other.import(&path).is_err());
+        drop(other);
+        let other = Library::open(&new_path).unwrap();
+        let rows = other.hosts().unwrap();
+        assert_eq!(rows.len(), 2);
+        let mut restored = rows[0].clone();
+        assert!(
+            restored.target == h.target
+                && restored.favorite
+                && restored.group == h.group
+                && restored.tags == h.tags
+        );
+        assert_eq!(restored.identity, Some(0));
+        assert!(!restored.remembered && other.secret(&restored).is_err());
+        assert_eq!(rows[1].identity, None);
+        assert!(other.save(&restored, false).is_err());
+        restored.identity = Some(identity);
+        other.save(&restored, false).unwrap();
     }
 
     #[test]

@@ -48,6 +48,7 @@ async fn bridge(
 
 enum Page {
     Form,
+    Maintenance,
     Identities,
     PinChange(Target, Target),
     Waiting(&'static str),
@@ -70,6 +71,7 @@ pub(crate) struct EasyCatty {
     user: Entity<InputState>,
     pin: Entity<InputState>,
     error: Option<&'static str>,
+    last_failure: Option<Failure>,
     requests: mpsc::Sender<Request>,
     focus: FocusHandle,
     composition: String,
@@ -98,25 +100,33 @@ impl EasyCatty {
                 .unwrap();
             let _ = rt.block_on(bridge(pid, rx, updates));
         });
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(update) = events.recv().await {
-                if this
-                    .update_in(cx, |ui, window, cx| ui.apply(update, window, cx))
-                    .is_err()
-                {
+        // Start IPC immediately, but don't touch the profile until the first frame.
+        cx.defer_in(window, move |_, window, cx| {
+            let load = cx.background_spawn(async { library::Library::local() });
+            cx.spawn_in(window, async move |this, cx| {
+                let db = load.await;
+                if this.update_in(cx, |ui, _, _| ui.book.load(db)).is_err() {
                     return;
                 }
-            }
-            let _ = this.update_in(cx, |ui, window, cx| {
-                if matches!(ui.page, Page::Ending(_)) {
-                    window.remove_window();
-                } else {
-                    ui.disconnected(cx);
+                while let Ok(update) = events.recv().await {
+                    if this
+                        .update_in(cx, |ui, window, cx| ui.apply(update, window, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
-            });
-        })
-        .detach();
-        Self::with_requests(tx, library::Library::local(), window, cx)
+                let _ = this.update_in(cx, |ui, window, cx| {
+                    if matches!(ui.page, Page::Ending(_)) {
+                        window.remove_window();
+                    } else {
+                        ui.disconnected(cx);
+                    }
+                });
+            })
+            .detach();
+        });
+        Self::with_requests(tx, Err("正在检查主机库…"), window, cx)
     }
 
     fn with_requests(
@@ -154,6 +164,7 @@ impl EasyCatty {
             user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
             pin: cx.new(|cx| InputState::new(window, cx).placeholder("SHA256:…")),
             book: hosts::Book::new(db, window, cx),
+            last_failure: None,
             requests: tx,
             error: None,
             focus: cx.focus_handle(),
@@ -254,7 +265,7 @@ impl EasyCatty {
                 self.active = None;
                 self.book.remember = false;
                 self.book.pending = None;
-                self.error = failure.map(|f| match f {
+                self.error = failure.as_ref().map(|f| match f {
                     Failure::Invalid => "连接信息格式不正确。",
                     Failure::Untrusted => "主机指纹不匹配，已停止连接。请通过可信渠道核对。",
                     Failure::Unreachable => "无法建立 SSH 连接，请检查目标、端口和网络。",
@@ -265,8 +276,15 @@ impl EasyCatty {
                     }
                     Failure::Shell => "服务器未接受交互终端请求。",
                 });
-                self.host.update(cx, |s, cx| s.focus(window, cx));
-                Page::Form
+                if failure.is_some() {
+                    self.last_failure = failure;
+                }
+                if self.book.library().is_err() {
+                    Page::Maintenance
+                } else {
+                    self.host.update(cx, |s, cx| s.focus(window, cx));
+                    Page::Form
+                }
             }
             Update::Password => {
                 let password = cx.new(|cx| {
@@ -451,6 +469,7 @@ impl Render for EasyCatty {
                             ),
                     );
             }
+            Page::Maintenance => panel = panel.child(self.maintenance(cx)),
             Page::Identities => panel = panel.child(self.identity_panel(cx)),
             Page::PinChange(old, new) => panel = panel.child(self.pin_panel(old, new, cx)),
             Page::Password(password) => {

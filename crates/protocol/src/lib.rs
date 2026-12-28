@@ -157,7 +157,7 @@ pub struct Style {
     pub underline: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub enum Failure {
     Invalid,
     Untrusted,
