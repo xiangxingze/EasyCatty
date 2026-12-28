@@ -153,6 +153,7 @@ async fn main() {
 }
 
 async fn run(gui: bool, paste: bool) {
+    let daily = env::args().nth(1).as_deref() == Some("--daily");
     let large = env::args().any(|a| a == "--large");
     let faults = env::args().any(|a| a == "--faults");
     let me = env::current_exe().unwrap();
@@ -161,7 +162,13 @@ async fn run(gui: bool, paste: bool) {
     let host = dir.join("session-host.exe");
     let ui = dir.join("desktop.exe");
     fs::copy(env!("CARGO_BIN_EXE_session-host"), &host).unwrap();
-    fs::copy(me, &ui).unwrap();
+    if daily {
+        fs::copy(env::args().nth(2).expect("--daily <probe>"), &ui).unwrap();
+        fs::create_dir(dir.join("local")).unwrap();
+        fs::write(dir.join("local").join("测试 文件"), vec![7; 4 << 20]).unwrap();
+    } else {
+        fs::copy(me, &ui).unwrap();
+    }
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
     let mut config = server::Config::default();
@@ -182,6 +189,7 @@ async fn run(gui: bool, paste: bool) {
                 "no"
             },
         )
+        .env("EC_DAILY", if daily { "yes" } else { "no" })
         .env("EC_FAULTS", if faults { "yes" } else { "no" })
         .env("EC_LARGE", if large { "yes" } else { "no" })
         .env("EC_PIN", pin)
@@ -192,12 +200,19 @@ async fn run(gui: bool, paste: bool) {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    let mut console = child.stdin.take().unwrap();
     let mut servers = vec![];
-    for id in 1..=COUNT {
-        let (socket, _) = listener.accept().await.unwrap();
+    for id in 1..=if daily { 2 } else { COUNT } {
+        let (socket, _) = tokio::select! {
+            result=listener.accept()=>result.unwrap(),
+            _=child.wait()=>panic!("desktop ended before SSH login")
+        };
         let received = Arc::new(Mutex::new(Vec::new()));
         let root = dir.join(format!("remote-{id}"));
         fs::create_dir(&root).unwrap();
+        if daily {
+            fs::create_dir(root.join("slow")).unwrap();
+        }
         fs::write(root.join(format!("文件 {id}.txt")), b"123").unwrap();
         let (socket, cut) = if faults && id == COUNT {
             let stream = socket.into_std().unwrap();
@@ -225,11 +240,18 @@ async fn run(gui: bool, paste: bool) {
     let mut report = vec![];
     reader.read_until(b'>', &mut report).await.unwrap();
     let line = String::from_utf8(report).unwrap();
-    let metrics = line
-        .lines()
-        .find(|s| s.starts_with("roundtrip:"))
-        .expect("first peer failed");
-    println!("{metrics}");
+    if !daily {
+        let metrics = line
+            .lines()
+            .find(|s| s.starts_with("roundtrip:"))
+            .expect("first peer failed");
+        println!("{metrics}");
+    } else {
+        assert!(
+            dir.join("detached").is_file(),
+            "client did not detach during transfer"
+        );
+    }
     if gui {
         // Optional manual working-set sample. Close only this test window, retaining sessions.
         let desktop = env::args().nth(2).expect("--gui <desktop.exe>");
@@ -237,31 +259,23 @@ async fn run(gui: bool, paste: bool) {
         println!("sample: host PID {}", child.id().unwrap());
     }
     sleep(Duration::from_millis(300)).await;
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"\n")
-        .await
-        .unwrap();
+    console.write_all(b"\n").await.unwrap();
     if gui {
         let mut prompt = vec![];
         reader.read_until(b'>', &mut prompt).await.unwrap();
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"q\n")
-            .await
-            .unwrap();
+        console.write_all(b"q\n").await.unwrap();
     }
-    drop(child.stdin.take());
+    drop(console);
     assert!(child.wait().await.unwrap().success());
     for (id, received, server) in servers {
         let _ = timeout(Duration::from_secs(4), server)
             .await
             .expect("transport not released")
             .unwrap();
+        if daily {
+            assert_eq!(*received.lock().unwrap(), vec![format!("daily-{id}")]);
+            continue;
+        }
         let mut expected: Vec<_> = (0..5).map(|n| format!("tab-{id:02}-{n}")).collect();
         if paste && id == COUNT {
             expected.push("single-line".into());
@@ -280,6 +294,20 @@ async fn run(gui: bool, paste: bool) {
             });
         }
         assert_eq!(*received.lock().unwrap(), expected);
+    }
+    if daily {
+        assert!(fs::read(dir.join("remote-2/slow").join("测试 文件")).unwrap() == vec![7; 4 << 20]);
+        assert!(!dir.join("remote-1").join("测试 文件").exists());
+        assert!(line.ends_with('>'));
+        let mut tail = String::new();
+        tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut tail)
+            .await
+            .unwrap();
+        assert!(!tail.contains('>'), "host did not receive explicit End");
+        println!(
+            "PASS: GPUI login, favorite, two shells, SFTP, process replacement, verification and exit"
+        );
+        return;
     }
     if faults {
         assert!(dir.join("faults-verified").is_file());

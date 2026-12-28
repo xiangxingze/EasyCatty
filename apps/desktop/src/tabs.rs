@@ -99,6 +99,7 @@ impl EasyCatty {
                     .child(
                         div()
                             .id(("session", id as usize))
+                            .debug_selector(|| format!("tab-{id}"))
                             .flex_1()
                             .min_w_0()
                             .cursor_pointer()
@@ -136,6 +137,7 @@ impl EasyCatty {
         }
         bar.child(
             Button::new("new-tab")
+                .debug_selector(|| "new-tab".into())
                 .ghost()
                 .label("＋ 新建")
                 .on_click(cx.listener(|ui, _, w, cx| {
@@ -149,6 +151,7 @@ impl EasyCatty {
         .child(div().flex_1())
         .child(
             Button::new("exit")
+                .debug_selector(|| "exit".into())
                 .ghost()
                 .label("退出")
                 .on_click(cx.listener(|ui, _, _, cx| {
@@ -196,6 +199,7 @@ impl EasyCatty {
                         |panel| {
                             panel.child(
                                 Button::new("end-session")
+                                    .debug_selector(|| "end-session".into())
                                     .danger()
                                     .label("结束此会话")
                                     .on_click(cx.listener(move |ui, _, _, cx| {
@@ -214,12 +218,14 @@ impl EasyCatty {
                     .child("保留时传输继续。全部退出将断开所有连接并中断未完成的传输。")
                     .child(
                         Button::new("detach")
+                            .debug_selector(|| "detach".into())
                             .primary()
                             .label("保留会话并关闭窗口")
                             .on_click(|_, w, _| w.remove_window()),
                     )
                     .child(
                         Button::new("end-all")
+                            .debug_selector(|| "end-all".into())
                             .danger()
                             .label("全部断开并退出")
                             .on_click(cx.listener(|ui, _, _, cx| {

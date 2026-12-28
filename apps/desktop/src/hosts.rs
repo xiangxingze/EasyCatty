@@ -351,7 +351,11 @@ impl EasyCatty {
                             .on_click(cx.listener(|ui, _, w, cx| ui.select_host(0, w, cx))),
                     ),
             )
-            .child(Input::new(&book.search))
+            .child(
+                div()
+                    .debug_selector(|| "host-search".into())
+                    .child(Input::new(&book.search)),
+            )
             .child(tabs);
         if let Err(e) = book.db {
             return left.child(div().text_sm().text_color(rgb(0xffa692)).child(e));
@@ -377,6 +381,7 @@ impl EasyCatty {
                             Some(
                                 div()
                                     .id(("host", id as usize))
+                                    .debug_selector(|| format!("profile-{id}"))
                                     .h(px(80.))
                                     .p_2()
                                     .rounded_md()

@@ -364,6 +364,7 @@ impl EasyCatty {
                     .when(!self.jobs.is_empty(), |bar| {
                         bar.child(
                             Button::new("queue")
+                                .debug_selector(|| "queue".into())
                                 .label(format!(
                                     "传输 ({})",
                                     self.jobs.iter().filter(|t| t.state.active()).count()
@@ -378,6 +379,9 @@ impl EasyCatty {
                     .when(online && !frame.demo, |bar| {
                         bar.child(
                             Button::new("sftp")
+                                .debug_selector(|| {
+                                    format!("sftp-{}", self.active.unwrap_or_default())
+                                })
                                 .label(if self.files.is_some() {
                                     "收起文件"
                                 } else {
@@ -394,16 +398,20 @@ impl EasyCatty {
                         ))
                     })
                     .when(!frame.demo && self.book.quick, |header| {
-                        header.child(Button::new("quick-favorite").label("收藏主机").on_click(
-                            cx.listener(|ui, _, window, cx| {
-                                ui.error = ui.save_host(true, cx).err();
-                                ui.focus.focus(window);
-                                cx.notify();
-                            }),
-                        ))
+                        header.child(
+                            Button::new("quick-favorite")
+                                .debug_selector(|| "quick-favorite".into())
+                                .label("收藏主机")
+                                .on_click(cx.listener(|ui, _, window, cx| {
+                                    ui.error = ui.save_host(true, cx).err();
+                                    ui.focus.focus(window);
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .child(
                         Button::new("disconnect")
+                            .debug_selector(|| "disconnect".into())
                             .danger()
                             .label("结束会话")
                             .on_click(cx.listener(|ui, _, _, cx| {

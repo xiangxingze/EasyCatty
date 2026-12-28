@@ -219,10 +219,21 @@ impl EasyCatty {
                             .items_center()
                             .gap_1()
                             .child(title)
-                            .child(div().flex_1().min_w_0().child(Input::new(&pane.path)))
-                            .child(Button::new(("go", index)).label("打开").on_click(
-                                cx.listener(move |ui, _, _, cx| ui.browse(side, None, false, cx)),
-                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| format!("path-{index}"))
+                                    .child(Input::new(&pane.path)),
+                            )
+                            .child(
+                                Button::new(("go", index))
+                                    .debug_selector(|| format!("go-{index}"))
+                                    .label("打开")
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.browse(side, None, false, cx)
+                                    })),
+                            )
                             .when_some(up, |b, path| {
                                 b.child(Button::new(("up", index)).label("上级").on_click(
                                     cx.listener(move |ui, _, _, cx| {
@@ -248,7 +259,9 @@ impl EasyCatty {
             } else if let Some(folder) = &pane.folder {
                 let count = folder.entries.len();
                 if count == 0 {
-                    panel.child("没有可显示的普通文件或文件夹。")
+                    panel
+                        .debug_selector(|| format!("empty-{index}"))
+                        .child("没有可显示的普通文件或文件夹。")
                 } else {
                     panel.child(
                         uniform_list(
@@ -261,6 +274,7 @@ impl EasyCatty {
                                         let entry = folder.entries.get(i)?;
                                         let row = div()
                                             .id(("entry", i + index * 2000))
+                                            .debug_selector(|| format!("file-{index}-{i}"))
                                             .flex()
                                             .items_center()
                                             .px_2()

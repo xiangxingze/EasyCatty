@@ -347,6 +347,7 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
         .gap_1()
         .text_sm()
         .text_color(rgb(0xbcc9da))
+        .debug_selector(|| label.into())
         .child(label)
         .child(Input::new(state).tab_index(index))
 }
@@ -443,6 +444,7 @@ impl Render for EasyCatty {
                             )))
                             .child(
                                 Button::new("connect")
+                                    .debug_selector(|| format!("connect-{}", self.tabs.len()))
                                     .primary()
                                     .label("核对指纹并连接")
                                     .on_click(cx.listener(Self::connect)),
@@ -473,6 +475,7 @@ impl Render for EasyCatty {
                             )))
                             .child(
                                 Button::new("login")
+                                    .debug_selector(|| format!("login-{}", self.tabs.len()))
                                     .primary()
                                     .label("登录")
                                     .on_click(cx.listener(Self::login)),

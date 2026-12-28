@@ -89,15 +89,19 @@ impl EasyCatty {
                     div()
                         .flex()
                         .gap_3()
-                        .child(Button::new("back").label("取消").on_click(cx.listener(
-                            |ui, _, w, cx| {
-                                ui.proposed = None;
-                                ui.focus.focus(w);
-                                cx.notify()
-                            },
-                        )))
+                        .child(
+                            Button::new("back")
+                                .debug_selector(|| "back".into())
+                                .label("取消")
+                                .on_click(cx.listener(|ui, _, w, cx| {
+                                    ui.proposed = None;
+                                    ui.focus.focus(w);
+                                    cx.notify()
+                                })),
+                        )
                         .child(
                             Button::new("send-file")
+                                .debug_selector(|| "send-file".into())
                                 .danger()
                                 .label(if *overwrite {
                                     "确认覆盖"
@@ -117,6 +121,7 @@ impl EasyCatty {
                         .child("传输队列")
                         .child(
                             Button::new("back")
+                                .debug_selector(|| "back".into())
                                 .label("返回工作区")
                                 .on_click(cx.listener(|ui, _, w, cx| {
                                     ui.queue_visible = false;
@@ -131,6 +136,11 @@ impl EasyCatty {
                 });
             let mut list = div()
                 .id("jobs")
+                .debug_selector(|| {
+                    self.jobs
+                        .first()
+                        .map_or("empty".to_owned(), |j| format!("task-{:?}", j.state))
+                })
                 .max_h(px(370.))
                 .overflow_y_scroll()
                 .flex()
