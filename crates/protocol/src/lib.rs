@@ -118,7 +118,7 @@ pub enum Update {
 }
 
 // Offsets are UTF-8 bytes; columns and widths are terminal cells, not glyph counts.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Span {
     pub start: u16,
     pub end: u16,
@@ -161,7 +161,7 @@ pub enum Direction {
     Left,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Screen {
     pub size: Size,
     pub cursor: Option<(u16, u16)>,

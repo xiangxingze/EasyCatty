@@ -323,3 +323,112 @@ fn tab_switch_requires_fresh_frame_and_disconnect_is_local(cx: &mut TestAppConte
     cx.simulate_keystrokes("a enter ctrl-c");
     assert!(rx.try_recv().is_err());
 }
+
+#[gpui::test]
+fn clipboard_never_sends_unconfirmed_or_retargeted_input(cx: &mut TestAppContext) {
+    use gpui::{ClipboardItem, MouseButton, point, px};
+    use protocol::{Span, Style};
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let layout = |id| {
+        Update::Layout(
+            (1..=2)
+                .map(|id| protocol::Tab {
+                    id,
+                    connection: None,
+                    online: true,
+                })
+                .collect(),
+            Some(id),
+        )
+    };
+    let span = |col, cells, start, end| Span {
+        col,
+        cells,
+        start,
+        end,
+        style: Style {
+            fg: 0xffffff,
+            bg: protocol::BACKGROUND,
+            bold: false,
+            underline: false,
+        },
+    };
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(layout(1), w, cx);
+            ui.apply(
+                Update::Frame(
+                    1,
+                    Screen {
+                        size: Size::INITIAL,
+                        cursor: None,
+                        demo: true,
+                        lines: vec!["ab中e\u{301}Z".into(), "next".into()],
+                        spans: vec![
+                            vec![
+                                span(0, 2, 0, 2),
+                                span(2, 2, 2, 5),
+                                span(4, 1, 5, 8),
+                                span(5, 1, 8, 9),
+                            ],
+                            vec![span(0, 4, 0, 4)],
+                        ],
+                    },
+                ),
+                w,
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+    assert!(matches!(rx.try_recv(), Ok(Request::Key(1, Key::Resize(_)))));
+    let origin = cx.update(|_, cx| view.read(cx).grid_origin);
+    let from = origin + point(px(11.), px(24.));
+    let to = origin + point(px(29.), px(3.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            assert!(ui.selection.is_some());
+            ui.apply(demo_frame(1), w, cx);
+        })
+    });
+    cx.simulate_keystrokes("ctrl-shift-c");
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "中e\u{301}Z\r\nne"
+    );
+    assert!(rx.try_recv().is_err());
+    cx.simulate_keystrokes("ctrl-v");
+    cx.update(|_, cx| assert!(view.read(cx).paste.is_some()));
+    cx.simulate_keystrokes("enter escape");
+    cx.update(|_, cx| assert!(view.read(cx).paste.is_none()));
+    assert!(rx.try_recv().is_err());
+    cx.write_to_clipboard(ClipboardItem::new_string("plain 中文".into()));
+    cx.simulate_keystrokes("ctrl-shift-v");
+    assert!(matches!(rx.try_recv(),Ok(Request::Key(1,Key::Text(s))) if s=="plain 中文"));
+    for bad in ["bad\x1b[1m".to_owned(), "x".repeat(16_385)] {
+        cx.write_to_clipboard(ClipboardItem::new_string(bad));
+        cx.simulate_keystrokes("ctrl-v");
+        assert!(rx.try_recv().is_err());
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string("x\r\ny\n".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.write_to_clipboard(ClipboardItem::new_string("changed".into()));
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.finish_paste(true, w, cx);
+            assert!(matches!(rx.try_recv(),Ok(Request::Key(1,Key::Text(s))) if s=="x\ry\r"));
+            ui.paste_text("never\n".into(), cx);
+            ui.apply(layout(2), w, cx);
+            ui.apply(demo_frame(2), w, cx);
+            ui.finish_paste(true, w, cx);
+            ui.paste_text("also-never\r".into(), cx);
+            ui.apply(Update::Disconnected(2), w, cx);
+            ui.finish_paste(true, w, cx);
+            assert!(rx.try_recv().is_err());
+        })
+    });
+}

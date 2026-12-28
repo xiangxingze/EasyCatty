@@ -52,6 +52,7 @@ impl EasyCatty {
         if self.tabs.is_empty() && !self.authenticating {
             return true;
         }
+        self.paste = None;
         self.closing = Some(Close::Window);
         cx.notify();
         false

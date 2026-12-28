@@ -38,7 +38,24 @@ fn special_key(key: &Keystroke) -> Option<Key> {
 }
 
 impl EasyCatty {
-    fn input(&mut self, key: Key, cx: &mut Context<Self>) {
+    pub fn grid_cell(&self, pos: Point<Pixels>, size: protocol::Size) -> (usize, u16) {
+        let delta = pos - self.grid_origin;
+        (
+            ((f32::from(delta.y) / LINE) as usize).min(size.rows.saturating_sub(1) as usize),
+            ((f32::from(delta.x) / CELL) as u16).min(size.cols.saturating_sub(1)),
+        )
+    }
+
+    pub fn input(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.paste.is_some() {
+            return;
+        }
+        if self.selection.take().is_some() {
+            cx.notify();
+            if matches!(&key,Key::Text(s) if s=="\x1b") {
+                return;
+            }
+        }
         if let Some(id) = self.live_id()
             && matches!(self.page, Page::Terminal(_))
             && self.requests.try_send(Request::Key(id, key)).is_err()
@@ -64,6 +81,7 @@ impl EasyCatty {
         let Page::Terminal(frame) = &self.page else {
             return;
         };
+        let frame = self.selection.as_ref().map_or(frame, |s| &s.frame);
         for (i, (line, spans)) in frame.lines.iter().zip(&frame.spans).enumerate() {
             for span in spans {
                 let origin = bounds.origin + point(px(span.col as f32 * CELL), px(i as f32 * LINE));
@@ -84,6 +102,19 @@ impl EasyCatty {
                     draw(text, origin, span.style, window, cx);
                 }
             }
+            if let Some((_, cols)) = self.selection.as_ref().and_then(|sel| sel.row(i))
+                && !cols.is_empty()
+            {
+                let origin =
+                    bounds.origin + point(px(cols.start as f32 * CELL), px(i as f32 * LINE));
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(px(cols.len() as f32 * CELL), px(LINE))),
+                    rgba(0x64b5f680),
+                ));
+            }
+        }
+        if self.selection.is_some() {
+            return;
         }
         let p = self.point(bounds);
         if frame.cursor.is_some() {
@@ -155,6 +186,19 @@ impl EasyCatty {
             .text_color(rgb(0xdce6f1))
             .track_focus(&self.focus)
             .key_context("EasyCattyTerminal")
+            .on_action(cx.listener(|ui, _: &clipboard::CopySelection, _, cx| {
+                ui.copy(cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|ui, _: &clipboard::PasteText, _, cx| {
+                if ui.live_id().is_some()
+                    && ui.composition.is_empty()
+                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                {
+                    ui.paste_text(text, cx);
+                }
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
                 if ui.composition.is_empty() {
                     ui.input(Key::Text("\t".into()), cx);
@@ -186,6 +230,13 @@ impl EasyCatty {
                             .child(label),
                     )
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+                    .when(self.selection.is_some(), |bar| {
+                        bar.child(
+                            div()
+                                .text_sm()
+                                .child("暂停显示 · Ctrl+Shift+C 复制 · Esc 返回"),
+                        )
+                    })
                     .when_some(self.error, |bar, e| {
                         bar.child(div().text_sm().text_color(rgb(0xffa398)).child(e))
                     })
@@ -220,9 +271,30 @@ impl EasyCatty {
                     .flex_1()
                     .p(px(PAD))
                     .overflow_hidden()
+                    .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|ui, _, window, _| ui.focus.focus(window)),
+                        cx.listener(|ui, e: &MouseDownEvent, w, cx| {
+                            ui.focus.focus(w);
+                            ui.start_selection(e.position, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|ui, e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            ui.drag_selection(e.position, false, cx)
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|ui, e: &MouseUpEvent, _, cx| {
+                            ui.drag_selection(e.position, true, cx)
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|ui, e: &MouseUpEvent, _, cx| {
+                            ui.drag_selection(e.position, true, cx)
+                        }),
                     )
                     .child(
                         canvas(
@@ -233,7 +305,10 @@ impl EasyCatty {
                                     ElementInputHandler::new(bounds, view.clone()),
                                     cx,
                                 );
-                                view.update(cx, |ui, cx| ui.paint(bounds, window, cx));
+                                view.update(cx, |ui, cx| {
+                                    ui.grid_origin = bounds.origin;
+                                    ui.paint(bounds, window, cx);
+                                });
                             },
                         )
                         .size_full(),
@@ -307,7 +382,9 @@ impl EntityInputHandler for EasyCatty {
         cx: &mut Context<Self>,
     ) {
         self.unmark_text(window, cx);
-        if !text.is_empty() {
+        if text.len() > 1 || text.contains(['\r', '\n', '\t']) {
+            self.paste_text(text.to_owned(), cx);
+        } else if !text.is_empty() {
             self.input(Key::Text(text.to_owned()), cx);
         }
     }

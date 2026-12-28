@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod clipboard;
 mod hosts;
 mod library;
 mod tabs;
@@ -70,6 +71,9 @@ struct EasyCatty {
     requests: mpsc::Sender<Request>,
     focus: FocusHandle,
     composition: String,
+    selection: Option<clipboard::Selection>,
+    paste: Option<(SessionId, String)>,
+    grid_origin: Point<Pixels>,
     last_size: Option<protocol::Size>,
 }
 
@@ -127,6 +131,9 @@ impl EasyCatty {
             error: None,
             focus: cx.focus_handle(),
             composition: String::new(),
+            selection: None,
+            paste: None,
+            grid_origin: Point::default(),
             last_size: None,
         }
     }
@@ -140,6 +147,8 @@ impl EasyCatty {
         self.error = None;
         self.composition.clear();
         self.closing = None;
+        self.selection = None;
+        self.paste = None;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -153,6 +162,8 @@ impl EasyCatty {
         }
         self.page = match update {
             Update::Layout(tabs, active) => {
+                self.selection = None;
+                self.paste = None;
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
@@ -170,6 +181,10 @@ impl EasyCatty {
                 return;
             }
             Update::Disconnected(id) => {
+                if self.active == Some(id) {
+                    self.paste = None;
+                    self.composition.clear();
+                }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.online = false;
                 }
@@ -221,6 +236,8 @@ impl EasyCatty {
         let ending = matches!(request, Request::End);
         let auth = matches!(request, Request::Authenticate(_));
         if self.requests.try_send(request).is_ok() {
+            self.selection = None;
+            self.paste = None;
             self.authenticating = auth;
             self.active = None;
             self.error = None;
@@ -280,6 +297,9 @@ impl Render for EasyCatty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(action) = self.closing {
             return self.exit_panel(action, cx).into_any_element();
+        }
+        if let Some((id, text)) = &self.paste {
+            return self.paste_panel(*id, text, cx).into_any_element();
         }
         if matches!(self.page, Page::Terminal(_)) {
             return self.terminal(window, cx).into_any_element();
@@ -446,11 +466,13 @@ impl Render for EasyCatty {
 fn init(cx: &mut App) {
     gpui_component::init(cx);
     // Terminal Tab must take precedence over the form's focus navigation.
-    cx.bind_keys([KeyBinding::new(
-        "tab",
-        terminal::SendTab,
-        Some("EasyCattyTerminal"),
-    )]);
+    let ctx = Some("EasyCattyTerminal");
+    cx.bind_keys([
+        KeyBinding::new("tab", terminal::SendTab, ctx),
+        KeyBinding::new("ctrl-shift-c", clipboard::CopySelection, ctx),
+        KeyBinding::new("ctrl-v", clipboard::PasteText, ctx),
+        KeyBinding::new("ctrl-shift-v", clipboard::PasteText, ctx),
+    ]);
 }
 
 fn main() {
