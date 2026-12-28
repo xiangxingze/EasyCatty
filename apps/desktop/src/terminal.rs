@@ -143,7 +143,7 @@ impl EasyCatty {
     }
 
     pub fn input(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.paste.is_some() {
+        if self.paste.is_some() || self.queue_visible || self.proposed.is_some() {
             return;
         }
         if self.selection.take().is_some() {
@@ -360,6 +360,20 @@ impl EasyCatty {
                     })
                     .when_some(self.error, |bar, e| {
                         bar.child(div().text_sm().text_color(rgb(0xffa398)).child(e))
+                    })
+                    .when(!self.jobs.is_empty(), |bar| {
+                        bar.child(
+                            Button::new("queue")
+                                .label(format!(
+                                    "传输 ({})",
+                                    self.jobs.iter().filter(|t| t.state.active()).count()
+                                ))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.error = None;
+                                    ui.queue_visible = true;
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when(online && !frame.demo, |bar| {
                         bar.child(

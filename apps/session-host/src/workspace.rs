@@ -27,6 +27,7 @@ pub struct Workspace {
     sessions: Vec<Session>,
     active: Option<SessionId>,
     next: SessionId,
+    transfers: crate::transfer::Queue,
 }
 
 impl Workspace {
@@ -137,6 +138,9 @@ impl Workspace {
             let mut pending = None;
             let mut folders = tokio::task::JoinSet::<Update>::new();
             let mut layout = true;
+            let mut progress = time::interval(Duration::from_millis(200));
+            progress.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+            let mut previous = Vec::new();
             loop {
                 if layout {
                     layout = false;
@@ -167,6 +171,14 @@ impl Workspace {
                             if let Some(frame)=frame{
                                 protocol::send(&mut writer,&Update::Frame(s.tab.id,frame)).await?;
                             }
+                        }
+                        continue;
+                    }
+                    _=progress.tick()=>{
+                        let jobs=self.transfers.snapshot();
+                        if jobs!=previous {
+                            previous=jobs.clone();
+                            protocol::send(&mut writer,&Update::Transfers(jobs)).await?;
                         }
                         continue;
                     }
@@ -213,6 +225,31 @@ impl Workspace {
                                 .await?;
                         }
                     }
+                    Request::Transfer(id, plan, overwrite) => {
+                        let target = self
+                            .current()
+                            .filter(|s| s.tab.id == id && s.tab.online)
+                            .and_then(|s| {
+                                Some((
+                                    s.tab.connection.as_ref()?.target.clone(),
+                                    s.transport.clone()?,
+                                ))
+                            });
+                        let result = match target {
+                            Some((target, link)) => {
+                                self.transfers.start(id, target, link, plan, overwrite)
+                            }
+                            None => Err(protocol::files::Problem::Disconnected),
+                        };
+                        if let Err(error) = result {
+                            protocol::send(&mut writer, &Update::FileError(error)).await?;
+                        }
+                        progress.reset_immediately();
+                    }
+                    Request::CancelTransfer(id) => {
+                        self.transfers.cancel(id);
+                        progress.reset_immediately();
+                    }
                     Request::New => {
                         pending = None;
                         self.active = None;
@@ -225,7 +262,15 @@ impl Workspace {
                         layout = true;
                     }
                     Request::Close(id) => {
-                        self.close(id);
+                        if self.transfers.busy(id) {
+                            protocol::send(
+                                &mut writer,
+                                &Update::FileError(protocol::files::Problem::Busy),
+                            )
+                            .await?;
+                        } else {
+                            self.close(id);
+                        }
                         layout = true;
                     }
                     Request::Demo if self.active.is_none() && pending.is_none() => {

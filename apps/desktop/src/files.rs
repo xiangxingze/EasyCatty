@@ -154,6 +154,35 @@ impl EasyCatty {
         cx.notify();
     }
 
+    pub fn propose(&mut self, from: Side, name: String, cx: &mut Context<Self>) {
+        let Some(id) = self.live_id() else { return };
+        let Some([local, remote]) = &self.files else {
+            return;
+        };
+        let ready = |p: &Pane| {
+            p.folder
+                .as_ref()
+                .filter(|f| p.pending.is_none() && p.path.read(cx).value().as_ref() == f.path)
+                .map(|f| f.path.clone())
+        };
+        self.error = None;
+        if let (Some(local), Some(remote)) = (ready(local), ready(remote)) {
+            self.proposed = Some((
+                id,
+                protocol::files::Plan {
+                    from,
+                    local,
+                    remote,
+                    name,
+                },
+                false,
+            ));
+        } else {
+            self.error = Some("请先在两栏打开目录并确认路径。");
+        }
+        cx.notify();
+    }
+
     pub fn file_panel(&self, cx: &mut Context<Self>) -> Div {
         let panes = self.files.as_ref().unwrap();
         let mut root = div()
@@ -255,7 +284,19 @@ impl EasyCatty {
                                                     ui.browse(side, Some(path.clone()), false, cx)
                                                 }))
                                         } else {
+                                            let name = entry.name.clone();
                                             row.child(format!("{} B", entry.size))
+                                                .cursor_pointer()
+                                                .child(div().text_color(rgb(0x93c9ff)).child(
+                                                    if side == Side::Local {
+                                                        "上传 →"
+                                                    } else {
+                                                        "← 下载"
+                                                    },
+                                                ))
+                                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                                    ui.propose(side, name.clone(), cx)
+                                                }))
                                         })
                                     })
                                     .collect()

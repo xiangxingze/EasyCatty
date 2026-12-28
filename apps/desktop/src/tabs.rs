@@ -52,6 +52,7 @@ impl EasyCatty {
         if self.tabs.is_empty() && !self.authenticating {
             return true;
         }
+        self.proposed = None;
         self.paste = None;
         self.closing = Some(Close::Window);
         cx.notify();
@@ -176,22 +177,41 @@ impl EasyCatty {
                     .unwrap_or_else(|| "离线演示".into());
                 panel = panel
                     .child(format!("结束标签 {id} · {target}？"))
-                    .child("将关闭该会话，其余标签不受影响。")
                     .child(
-                        Button::new("end-session")
-                            .danger()
-                            .label("结束此会话")
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.closing = None;
-                                ui.submit(Request::Close(id), "正在结束此会话…", cx);
-                            })),
+                        if self
+                            .jobs
+                            .iter()
+                            .any(|t| t.session == id && t.state.active())
+                        {
+                            "该标签有传输任务，请先等待完成或在队列中取消。"
+                        } else {
+                            "将关闭该会话，其余标签不受影响。"
+                        },
+                    )
+                    .when(
+                        !self
+                            .jobs
+                            .iter()
+                            .any(|t| t.session == id && t.state.active()),
+                        |panel| {
+                            panel.child(
+                                Button::new("end-session")
+                                    .danger()
+                                    .label("结束此会话")
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.closing = None;
+                                        ui.submit(Request::Close(id), "正在结束此会话…", cx);
+                                    })),
+                            )
+                        },
                     );
             }
             Close::Window => {
+                let jobs = self.jobs.iter().filter(|t| t.state.active()).count();
                 let count = self.tabs.iter().filter(|t| t.online).count();
                 panel = panel
-                    .child(format!("当前有 {count} 个运行中的会话"))
-                    .child("保留后可接回原窗口。全部退出将断开所有连接。")
+                    .child(format!("当前有 {count} 个运行中的会话、{jobs} 个传输任务"))
+                    .child("保留时传输继续。全部退出将断开所有连接并中断未完成的传输。")
                     .child(
                         Button::new("detach")
                             .primary()

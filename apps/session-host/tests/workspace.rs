@@ -71,6 +71,7 @@ impl server::Handler for Echo {
             sftp::Sandbox {
                 root: self.root.clone(),
                 listed: false,
+                file: None,
             },
         )
         .await;
@@ -165,6 +166,14 @@ async fn run(gui: bool, paste: bool) {
         .current_dir(dir)
         .env("APPDATA", dir)
         .env("LOCALAPPDATA", dir)
+        .env(
+            "EC_TRANSFER",
+            if env::args().any(|a| a == "--transfer") {
+                "yes"
+            } else {
+                "no"
+            },
+        )
         .env("EC_PIN", pin)
         .env("EC_PORT", listener.local_addr().unwrap().port().to_string())
         .env("EC_FIXTURE", &secret)
@@ -246,6 +255,10 @@ async fn run(gui: bool, paste: bool) {
             });
         }
         assert_eq!(*received.lock().unwrap(), expected);
+    }
+    if env::args().any(|a| a == "--transfer") {
+        assert!(dir.join("transfer-verified").is_file());
+        println!("PASS: real SFTP uploads, downloads, conflict refusal and atomic overwrite");
     }
     println!("PASS: ten SSH sessions, exact per-transport byte sequences, clean release");
 }
@@ -349,6 +362,9 @@ async fn peer(pid: u32) {
     assert!(
         matches!(receive(&mut p).await.unwrap(),Update::Frame(COUNT,f) if f.lines[0]=="tab-10-4")
     );
+    if env::var("EC_TRANSFER").unwrap() == "yes" {
+        roundtrip(&mut p).await;
+    }
     send(&mut p, &Request::Close(4)).await.unwrap();
     assert!(
         matches!(event(&mut p).await,Update::Layout(tabs,Some(COUNT)) if tabs.len()==9 && !tabs.iter().any(|t|t.id==4))
@@ -414,4 +430,84 @@ async fn check_folders(p: &mut NamedPipeClient) {
             )
         }
     }
+}
+
+async fn roundtrip(p: &mut NamedPipeClient) {
+    use protocol::files::{Plan, Problem, Side, State};
+    let dir = env::current_dir().unwrap();
+    let local = dir.join("local");
+    let remote = dir.join(format!("remote-{COUNT}"));
+    let mut id = 0;
+    for (name, bytes) in [
+        ("空 文件", vec![]),
+        (
+            "数据 文件.bin",
+            (0..512 * 1024).map(|i| (i % 251) as u8).collect(),
+        ),
+    ] {
+        let src = local.join(name);
+        let dst = remote.join(name);
+        fs::write(&src, &bytes).unwrap();
+        for (from, overwrite, expected) in [
+            (Side::Local, false, State::Done),
+            (Side::Local, false, State::Failed(Problem::Exists)),
+            (Side::Local, true, State::Done),
+            (Side::Remote, false, State::Failed(Problem::Exists)),
+            (Side::Remote, true, State::Done),
+            (Side::Remote, false, State::Done),
+        ] {
+            if from == Side::Local && overwrite {
+                fs::write(&dst, b"old").unwrap();
+            }
+            if from == Side::Remote && !overwrite && expected == State::Done {
+                fs::remove_file(&src).unwrap();
+            }
+            if from == Side::Remote && expected != State::Done {
+                fs::write(&src, b"original").unwrap();
+            }
+            let plan = Plan {
+                from,
+                local: local.to_str().unwrap().into(),
+                remote: "/".into(),
+                name: name.into(),
+            };
+            id += 1;
+            send(p, &Request::Transfer(COUNT, plan, overwrite))
+                .await
+                .unwrap();
+            loop {
+                let Update::Transfers(tasks) = event(p).await else {
+                    panic!("missing queue")
+                };
+                let Some(job) = tasks.iter().find(|t| t.id == id) else {
+                    continue;
+                };
+                assert_eq!(job.session, COUNT);
+                if !job.state.active() {
+                    assert_eq!(job.state, expected);
+                    if expected == State::Done {
+                        assert_eq!(
+                            (job.bytes, job.total),
+                            (bytes.len() as u64, bytes.len() as u64)
+                        );
+                    }
+                    break;
+                }
+            }
+            assert!(fs::read(&dst).unwrap() == bytes);
+            if expected == State::Failed(Problem::Exists) && from == Side::Remote {
+                assert_eq!(fs::read(&src).unwrap(), b"original");
+            } else {
+                assert!(fs::read(&src).unwrap() == bytes)
+            }
+        }
+    }
+    assert!(
+        fs::read_dir(&remote).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".part"))
+    );
+    fs::write(dir.join("transfer-verified"), b"ok").unwrap();
 }

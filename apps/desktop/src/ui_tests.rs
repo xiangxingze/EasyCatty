@@ -572,3 +572,83 @@ fn sftp_rejects_stale_folders_and_paths_do_not_enter_the_shell(cx: &mut TestAppC
     assert!(matches!(rx.try_recv(), Ok(Request::Key(1, Key::Resize(_)))));
     assert!(rx.try_recv().is_err());
 }
+
+#[gpui::test]
+fn transfer_needs_two_open_folders_and_a_fresh_confirmation(cx: &mut TestAppContext) {
+    use protocol::{Connection, Tab, Target, files::*};
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            let target = Target {
+                host: format!("peer-{}.invalid", 1),
+                user: "fixture".into(),
+                port: 22,
+                pin: format!("SHA256:{}", "A".repeat(43)),
+            };
+            let tab = Tab {
+                id: 1,
+                online: true,
+                connection: Some(Connection {
+                    target: target.clone(),
+                    identity: None,
+                    profile: None,
+                }),
+            };
+            ui.apply(Update::Layout(vec![tab], Some(1)), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            ui.toggle_files(w, cx);
+            ui.browse(Side::Local, Some("local".into()), false, cx);
+            ui.propose(Side::Local, "测试 1".into(), cx);
+            assert!(ui.proposed.is_none());
+            for path in ["/data", "local"] {
+                let Request::Browse(1, b) = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                ui.apply(
+                    Update::Folder(
+                        1,
+                        b.ticket,
+                        b.side,
+                        Ok(Folder {
+                            path: path.into(),
+                            entries: vec![Entry {
+                                name: "测试 1".into(),
+                                dir: false,
+                                size: 0,
+                            }],
+                        }),
+                    ),
+                    w,
+                    cx,
+                );
+            }
+            ui.propose(Side::Local, "测试 1".into(), cx);
+            assert!(rx.try_recv().is_err());
+            ui.submit_transfer(cx);
+            let Request::Transfer(1, plan, false) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(plan.name == "测试 1" && plan.local == "local" && plan.remote == "/data");
+            let task = Transfer {
+                id: 6,
+                session: 1,
+                target,
+                plan,
+                total: 0,
+                bytes: 0,
+                speed: 0,
+                state: State::Failed(Problem::Exists),
+            };
+            ui.apply(Update::Transfers(vec![task]), w, cx);
+            ui.retry(6, cx);
+            assert!(matches!(ui.proposed, Some((1, _, true))));
+            assert!(rx.try_recv().is_err());
+            ui.apply(Update::Disconnected(1), w, cx);
+            ui.submit_transfer(cx);
+            assert!(rx.try_recv().is_err());
+            assert!(ui.proposed.is_none());
+        })
+    });
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+}

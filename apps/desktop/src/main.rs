@@ -6,6 +6,7 @@ mod hosts;
 pub(crate) mod library;
 mod tabs;
 mod terminal;
+mod transfers;
 #[cfg(test)]
 mod ui_tests;
 pub(crate) mod vault;
@@ -81,6 +82,9 @@ pub(crate) struct EasyCatty {
     last_size: Option<protocol::Size>,
     files: Option<[files::Pane; 2]>,
     browse_ticket: u64,
+    jobs: Vec<protocol::files::Transfer>,
+    queue_visible: bool,
+    proposed: Option<(SessionId, protocol::files::Plan, bool)>,
 }
 
 impl EasyCatty {
@@ -163,6 +167,9 @@ impl EasyCatty {
             last_size: None,
             files: None,
             browse_ticket: 0,
+            jobs: vec![],
+            queue_visible: false,
+            proposed: None,
         }
     }
 
@@ -177,6 +184,8 @@ impl EasyCatty {
         self.closing = None;
         self.selection = None;
         self.paste = None;
+        self.proposed = None;
+        self.queue_visible = false;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -195,6 +204,8 @@ impl EasyCatty {
                 self.highlight.clear();
                 self.search.update(cx, |f, cx| f.set_value("", window, cx));
                 self.files = None;
+                self.proposed = None;
+                self.queue_visible = false;
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
@@ -211,6 +222,16 @@ impl EasyCatty {
                 cx.notify();
                 return;
             }
+            Update::Transfers(jobs) => {
+                self.jobs = jobs;
+                cx.notify();
+                return;
+            }
+            Update::FileError(problem) => {
+                self.error = Some(problem.message());
+                cx.notify();
+                return;
+            }
             Update::Folder(id, ticket, side, result) => {
                 self.folder_result(id, ticket, side, result, window, cx);
                 return;
@@ -219,6 +240,7 @@ impl EasyCatty {
                 if self.active == Some(id) {
                     self.paste = None;
                     self.files = None;
+                    self.proposed = None;
                     self.composition.clear();
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -333,6 +355,9 @@ impl Render for EasyCatty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(action) = self.closing {
             return self.exit_panel(action, cx).into_any_element();
+        }
+        if self.proposed.is_some() || self.queue_visible {
+            return self.transfer_panel(cx).into_any_element();
         }
         if let Some((id, text)) = &self.paste {
             return self.paste_panel(*id, text, cx).into_any_element();

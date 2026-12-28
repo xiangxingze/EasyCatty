@@ -1,10 +1,20 @@
 //! An isolated SFTP root per SSH transport; no commands or host filesystem mapping.
 use russh_sftp::protocol::{File, FileAttributes, Handle, Name, SftpHandle, Status, StatusCode};
-use std::{fs, path::PathBuf};
+use russh_sftp::{
+    extensions::{POSIX_RENAME, PosixRenameExtension},
+    protocol::{Attrs, Data, OpenFlags, Packet, Version},
+};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Seek, SeekFrom, Write},
+    path::PathBuf,
+};
 
 pub struct Sandbox {
     pub root: PathBuf,
     pub listed: bool,
+    pub file: Option<fs::File>,
 }
 
 fn ok(id: u32) -> Status {
@@ -41,6 +51,95 @@ impl russh_sftp::server::Handler for Sandbox {
     type Error = StatusCode;
     fn unimplemented(&self) -> StatusCode {
         StatusCode::OpUnsupported
+    }
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        let mut v = Version::new();
+        v.extensions.insert(POSIX_RENAME.into(), "1".into());
+        Ok(v)
+    }
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
+        let meta = fs::symlink_metadata(self.path(&path)?).map_err(|_| StatusCode::NoSuchFile)?;
+        Ok(Attrs {
+            id,
+            attrs: FileAttributes::from(&meta),
+        })
+    }
+    async fn open(
+        &mut self,
+        id: u32,
+        path: String,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        if flags.contains(OpenFlags::WRITE)
+            && (!flags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) || !path.ends_with(".part"))
+        {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let opts: fs::OpenOptions = flags.into();
+        self.file = Some(
+            opts.open(self.path(&path)?)
+                .map_err(|_| StatusCode::PermissionDenied)?,
+        );
+        Ok(Handle {
+            id,
+            handle: path.into(),
+        })
+    }
+    async fn read(
+        &mut self,
+        id: u32,
+        _: SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, StatusCode> {
+        let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
+        f.seek(SeekFrom::Start(offset))
+            .map_err(|_| StatusCode::Failure)?;
+        let mut data = vec![0; len.min(262144) as usize];
+        let n = f.read(&mut data).map_err(|_| StatusCode::Failure)?;
+        if n == 0 {
+            return Err(StatusCode::Eof);
+        }
+        data.truncate(n);
+        Ok(Data { id, data })
+    }
+    async fn write(
+        &mut self,
+        id: u32,
+        _: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
+        f.seek(SeekFrom::Start(offset))
+            .map_err(|_| StatusCode::Failure)?;
+        f.write_all(&data).map_err(|_| StatusCode::Failure)?;
+        Ok(ok(id))
+    }
+    async fn remove(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
+        if !path.ends_with(".part") {
+            return Err(StatusCode::PermissionDenied);
+        }
+        fs::remove_file(self.path(&path)?).map_err(|_| StatusCode::Failure)?;
+        Ok(ok(id))
+    }
+    async fn rename(&mut self, id: u32, old: String, new: String) -> Result<Status, StatusCode> {
+        if self.path(&new)?.exists() {
+            return Err(StatusCode::Failure);
+        }
+        fs::rename(self.path(&old)?, self.path(&new)?).map_err(|_| StatusCode::Failure)?;
+        Ok(ok(id))
+    }
+    async fn extended(&mut self, id: u32, op: String, data: Vec<u8>) -> Result<Packet, StatusCode> {
+        if op != POSIX_RENAME {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let paths: PosixRenameExtension =
+            russh_sftp::de::from_bytes(&mut data.into()).map_err(|_| StatusCode::BadMessage)?;
+        fs::rename(self.path(&paths.oldpath)?, self.path(&paths.newpath)?)
+            .map_err(|_| StatusCode::Failure)?;
+        Ok(Packet::Status(ok(id)))
     }
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, StatusCode> {
         let path = if path == "." { "/".to_owned() } else { path };
@@ -92,6 +191,7 @@ impl russh_sftp::server::Handler for Sandbox {
         Ok(Name { id, files })
     }
     async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, StatusCode> {
+        self.file = None;
         Ok(ok(id))
     }
 }

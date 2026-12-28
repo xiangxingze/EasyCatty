@@ -2,6 +2,7 @@
 mod files;
 mod ssh;
 mod terminal;
+mod transfer;
 mod tray;
 mod workspace;
 

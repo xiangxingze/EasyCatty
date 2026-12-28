@@ -7,7 +7,7 @@ pub mod files;
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 pub const BACKGROUND: u32 = 0x0b121d;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -102,6 +102,8 @@ pub enum Request {
     Key(SessionId, Input),
     View(SessionId, View),
     Browse(SessionId, files::Browse),
+    Transfer(SessionId, files::Plan, bool),
+    CancelTransfer(u64),
     End,
 }
 
@@ -131,6 +133,8 @@ pub enum Update {
         files::Side,
         Result<files::Folder, files::Problem>,
     ),
+    Transfers(Vec<files::Transfer>),
+    FileError(files::Problem),
     Disconnected(SessionId),
     Frame(SessionId, Screen),
 }
