@@ -1,0 +1,198 @@
+use crate::{SharedTerminal, Terminal, demo_loop, ssh};
+use protocol::{Connection, Input, Request, SessionId, Tab, Update};
+use std::{io, sync::Arc, time::Duration};
+use tokio::{
+    net::windows::named_pipe::NamedPipeServer,
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+    time,
+};
+
+struct Session {
+    tab: Tab,
+    screen: SharedTerminal,
+    input: mpsc::Sender<Input>,
+    worker: JoinHandle<()>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+#[derive(Default)]
+pub struct Workspace {
+    sessions: Vec<Session>,
+    active: Option<SessionId>,
+    next: SessionId,
+}
+
+impl Workspace {
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    fn current(&self) -> Option<&Session> {
+        self.sessions.iter().find(|s| Some(s.tab.id) == self.active)
+    }
+
+    fn open(&mut self, connected: Option<(Connection, ssh::Session)>) {
+        self.next += 1;
+        let id = self.next;
+        let (tx, rx) = mpsc::channel(128);
+        let screen = Arc::new(Mutex::new(Terminal::new(connected.is_none(), tx.clone())));
+        let backend = screen.clone();
+        let (connection, worker) = match connected {
+            Some((connection, ssh)) => (
+                Some(connection),
+                tokio::spawn(async move {
+                    let _ = ssh.run(backend, rx).await;
+                }),
+            ),
+            None => (None, tokio::spawn(demo_loop(backend, rx))),
+        };
+        self.sessions.push(Session {
+            tab: Tab {
+                id,
+                connection,
+                online: true,
+            },
+            screen,
+            input: tx,
+            worker,
+        });
+        self.active = Some(id);
+    }
+
+    fn close(&mut self, id: SessionId) {
+        if let Some(i) = self.sessions.iter().position(|s| s.tab.id == id) {
+            self.sessions.remove(i);
+            if self.active == Some(id) {
+                self.active = self
+                    .sessions
+                    .get(i)
+                    .or_else(|| self.sessions.last())
+                    .map(|s| s.tab.id);
+            }
+        }
+    }
+
+    async fn input(&self, id: SessionId, key: Input) -> io::Result<()> {
+        if matches!(&key,Input::Text(s) if s.len()>16_384) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // A late event after a close/switch must never fall through to a sibling.
+        if let Some(s) = self.current().filter(|s| s.tab.id == id && s.tab.online) {
+            let _ = s.input.send(key).await;
+        }
+        Ok(())
+    }
+
+    pub async fn serve(&mut self, pipe: NamedPipeServer) -> io::Result<()> {
+        let (mut reader, mut writer) = tokio::io::split(pipe);
+        let (tx, mut rx) = mpsc::channel(128);
+        // Do not cancel a partially read message on a timer tick.
+        let reading = async {
+            loop {
+                let request = protocol::receive(&mut reader).await?;
+                tx.send(request)
+                    .await
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+        };
+        let serving = async {
+            let mut tick = time::interval(Duration::from_millis(16));
+            tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+            // An unauthenticated connection belongs only to this UI attachment.
+            let mut pending = None;
+            let mut layout = true;
+            loop {
+                if layout {
+                    layout = false;
+                    if !self.sessions.is_empty() || self.next > 0 {
+                        for session in &mut self.sessions {
+                            session.tab.online &= !session.worker.is_finished();
+                        }
+                        let tabs = self.sessions.iter().map(|s| s.tab.clone()).collect();
+                        protocol::send(&mut writer, &Update::Layout(tabs, self.active)).await?;
+                    }
+                    if let Some(s) = self.current() {
+                        let frame = s.screen.lock().await.snapshot(true).unwrap();
+                        protocol::send(&mut writer, &Update::Frame(s.tab.id, frame)).await?;
+                    } else {
+                        protocol::send(&mut writer, &Update::Form(None)).await?;
+                    }
+                }
+                let request = tokio::select! {
+                    _=tick.tick()=>{
+                        for s in &mut self.sessions {
+                            if s.tab.online && s.worker.is_finished(){
+                                s.tab.online=false;
+                                protocol::send(&mut writer,&Update::Disconnected(s.tab.id)).await?;
+                            }
+                        }
+                        if let Some(s)=self.current(){
+                            let frame=s.screen.lock().await.snapshot(false);
+                            if let Some(frame)=frame{
+                                protocol::send(&mut writer,&Update::Frame(s.tab.id,frame)).await?;
+                            }
+                        }
+                        continue;
+                    }
+                    cmd=rx.recv()=>cmd.ok_or(io::ErrorKind::BrokenPipe)?,
+                };
+                match request {
+                    Request::End => return Ok(()),
+                    Request::Key(id, key) => self.input(id, key).await?,
+                    Request::New => {
+                        pending = None;
+                        self.active = None;
+                        layout = true;
+                    }
+                    Request::Select(id) => {
+                        if self.sessions.iter().any(|s| s.tab.id == id) {
+                            pending = None;
+                            self.active = Some(id);
+                        }
+                        layout = true;
+                    }
+                    Request::Close(id) => {
+                        self.close(id);
+                        layout = true;
+                    }
+                    Request::Demo if self.active.is_none() && pending.is_none() => {
+                        self.open(None);
+                        layout = true;
+                    }
+                    Request::Connect(connection) if self.active.is_none() && pending.is_none() => {
+                        match ssh::Verified::connect(connection.target.clone()).await {
+                            Ok(verified) => {
+                                pending = Some((connection, verified));
+                                protocol::send(&mut writer, &Update::Password).await?;
+                            }
+                            Err(e) => protocol::send(&mut writer, &Update::Form(Some(e))).await?,
+                        }
+                    }
+                    Request::Authenticate(credential) => {
+                        let (connection, verified) =
+                            pending.take().ok_or(io::ErrorKind::InvalidData)?;
+                        match verified.login(credential).await {
+                            Ok(session) => {
+                                self.open(Some((connection, session)));
+                                layout = true;
+                            }
+                            Err(e) => protocol::send(&mut writer, &Update::Form(Some(e))).await?,
+                        }
+                    }
+                    Request::Cancel => {
+                        pending = None;
+                        protocol::send(&mut writer, &Update::Form(None)).await?;
+                    }
+                    _ => return Err(io::ErrorKind::InvalidData.into()),
+                }
+            }
+        };
+        tokio::select! {result=reading=>result,result=serving=>result}
+    }
+}

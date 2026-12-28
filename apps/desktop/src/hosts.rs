@@ -97,8 +97,67 @@ impl EasyCatty {
         }
     }
 
+    pub fn connection(&self, target: Target) -> protocol::Connection {
+        let profile = self
+            .book
+            .selected()
+            .filter(|h| h.target == target && h.identity == self.book.identity)
+            .map(|h| h.id);
+        protocol::Connection {
+            target,
+            identity: self.book.identity,
+            profile,
+        }
+    }
+
+    pub fn restore_target(
+        &mut self,
+        c: &protocol::Connection,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self
+            .book
+            .rows
+            .iter()
+            .find(|h| {
+                h.target == c.target
+                    && h.identity == c.identity
+                    && c.profile.is_none_or(|id| id == h.id)
+            })
+            .map_or(0, |h| h.id);
+        self.select_host(id, w, cx);
+        if id == 0 {
+            let t = &c.target;
+            self.book.identity = c.identity;
+            for (field, value) in [
+                (&self.host, t.host.clone()),
+                (&self.port, t.port.to_string()),
+                (&self.user, t.user.clone()),
+                (&self.pin, t.pin.clone()),
+            ] {
+                field.update(cx, |s, cx| s.set_value(value, w, cx));
+            }
+        }
+        self.book.quick = id == 0;
+    }
+
+    pub fn identity_name(&self, id: Option<i64>) -> &str {
+        match id {
+            Some(id) => self
+                .book
+                .identities
+                .iter()
+                .find(|i| i.id == id)
+                .map(|i| i.name.as_str())
+                .unwrap_or("身份已移除"),
+            None => "手动密码",
+        }
+    }
+
     pub fn select_host(&mut self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
         self.book.selected = id;
+        self.book.quick = false;
         self.book.deleting = false;
         self.error = None;
         self.book.favorite = self.book.selected().is_some_and(|h| h.favorite);

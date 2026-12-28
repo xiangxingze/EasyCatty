@@ -39,8 +39,9 @@ fn special_key(key: &Keystroke) -> Option<Key> {
 
 impl EasyCatty {
     fn input(&mut self, key: Key, cx: &mut Context<Self>) {
-        if matches!(self.page, Page::Terminal(_))
-            && self.requests.try_send(Request::Key(key)).is_err()
+        if let Some(id) = self.live_id()
+            && matches!(self.page, Page::Terminal(_))
+            && self.requests.try_send(Request::Key(id, key)).is_err()
         {
             self.error = Some("输入未送达，队列已满或会话已断开。");
             cx.notify();
@@ -111,21 +112,38 @@ impl EasyCatty {
         let viewport = window.viewport_size();
         let size = protocol::Size {
             cols: ((f32::from(viewport.width) - 2. * PAD) / CELL) as u16,
-            rows: ((f32::from(viewport.height) - HEADER - 2. * PAD) / LINE) as u16,
+            rows: ((f32::from(viewport.height) - HEADER - tabs::HEIGHT - 2. * PAD) / LINE) as u16,
         }
         .bounded();
-        if self.last_size != Some(size)
+        if let Some(id) = self.live_id()
+            && self.last_size != Some(size)
             && self
                 .requests
-                .try_send(Request::Key(Key::Resize(size)))
+                .try_send(Request::Key(id, Key::Resize(size)))
                 .is_ok()
         {
             self.last_size = Some(size);
         }
-        let label = if frame.demo {
-            "离线演示 · 不执行命令"
+        let online = self.live_id().is_some();
+        let title = self
+            .current()
+            .and_then(|t| t.connection.as_ref())
+            .map(|c| {
+                format!(
+                    "{} @ {} : {} · {}",
+                    c.target.user,
+                    c.target.host,
+                    c.target.port,
+                    self.identity_name(c.identity)
+                )
+            })
+            .unwrap_or_else(|| "离线演示 · 不执行命令".into());
+        let label = if !online {
+            "已断开"
+        } else if frame.demo {
+            "演示中"
         } else {
-            "SSH · 已连接"
+            "SSH 已连接"
         };
         let focus = self.focus.clone();
         let view = cx.entity();
@@ -151,21 +169,33 @@ impl EasyCatty {
                     }
                 }
             }))
+            .child(self.tab_bar(window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .gap_3()
+                    .flex_shrink_0()
                     .justify_between()
                     .px_4()
                     .bg(rgb(0x14202e))
                     .h(px(HEADER))
-                    .child(div().text_color(rgb(0x5ee6be)).child(label))
                     .child(
-                        div().text_sm().child(
-                            self.error
-                                .unwrap_or("关闭窗口保留会话，回到控制台按 Enter 接回"),
-                        ),
+                        div()
+                            .text_color(rgb(if online { 0x5ee6be } else { 0xffa398 }))
+                            .child(label),
                     )
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+                    .when_some(self.error, |bar, e| {
+                        bar.child(div().text_sm().text_color(rgb(0xffa398)).child(e))
+                    })
+                    .when(!online && !frame.demo, |bar| {
+                        bar.child(Button::new("reconnect").label("重新核对并连接").on_click(
+                            cx.listener(|ui, _, _, cx| {
+                                ui.submit(Request::New, "返回连接表单…", cx)
+                            }),
+                        ))
+                    })
                     .when(!frame.demo && self.book.quick, |header| {
                         header.child(Button::new("quick-favorite").label("收藏主机").on_click(
                             cx.listener(|ui, _, window, cx| {
@@ -180,7 +210,8 @@ impl EasyCatty {
                             .danger()
                             .label("结束会话")
                             .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.submit(Request::End, "正在结束会话…", cx);
+                                ui.closing = ui.active.map(tabs::Close::Tab);
+                                cx.notify();
                             })),
                     ),
             )

@@ -1,9 +1,10 @@
-//! Windows prototype. This process owns the terminal, not the GPUI window.
+//! The host owns every session, not the GPUI window.
 mod ssh;
 mod terminal;
+mod workspace;
 
 use anyhow::{Context, Result, ensure};
-use protocol::{Input, Request, Update, pipe};
+use protocol::{Input, pipe};
 use std::{
     io::{self, Write},
     process::Stdio,
@@ -46,59 +47,10 @@ impl Desktop {
     }
 }
 
-async fn start(pipe: &mut NamedPipeServer) -> io::Result<Option<ssh::Session>> {
-    let mut error = None;
-    loop {
-        protocol::send(pipe, &Update::Form(error.take())).await?;
-        let target = match protocol::receive(pipe).await? {
-            Request::Demo => return Ok(None),
-            Request::Connect(target) => target,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        };
-        let verified = match ssh::Verified::connect(target).await {
-            Ok(verified) => verified,
-            Err(reason) => {
-                error = Some(reason);
-                continue;
-            }
-        };
-        protocol::send(pipe, &Update::Password).await?;
-        match protocol::receive(pipe).await? {
-            Request::Cancel => continue,
-            Request::Authenticate(credential) => match verified.login(credential).await {
-                Ok(session) => return Ok(Some(session)),
-                Err(reason) => error = Some(reason),
-            },
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut desktop = Desktop::open().await?;
-    let session = tokio::select! {
-        result = start(&mut desktop.server) => match result {
-            Ok(session) => session,
-            Err(_) => return Ok(()),
-        },
-        _ = desktop.child.wait() => return Ok(()),
-    };
-    let (tx, rx) = mpsc::channel(128);
-    let screen = Arc::new(Mutex::new(Terminal::new(session.is_none(), tx.clone())));
-    println!("EasyCatty 正在运行。保留本控制台，关闭桌面窗口可分离会话。");
-    let backend = async {
-        if let Some(ssh) = session {
-            ssh.run(screen.clone(), rx).await
-        } else {
-            demo_loop(screen.clone(), rx).await;
-            Ok(())
-        }
-    };
-    tokio::select! {
-        result = backend => result,
-        result = supervise(desktop, screen.clone(), tx) => result,
-    }
+    let desktop = Desktop::open().await?;
+    supervise(desktop).await
 }
 
 // The demo never starts a shell, opens a socket or interprets user text as a command.
@@ -131,21 +83,21 @@ async fn demo_loop(screen: SharedTerminal, mut input: mpsc::Receiver<Input>) {
     }
 }
 
-async fn supervise(
-    mut desktop: Desktop,
-    screen: SharedTerminal,
-    tx: mpsc::Sender<Input>,
-) -> Result<()> {
+async fn supervise(mut desktop: Desktop) -> Result<()> {
+    let mut workspace = workspace::Workspace::default();
     loop {
         let Desktop { server, mut child } = desktop;
         tokio::select! {
             result = child.wait() => { result?; }
-            result = serve(server, &screen, &tx) => {
+            result = workspace.serve(server) => {
                 if result.is_ok() { return Ok(()); } // Explicit End, not a lost window.
                 if time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
                     child.kill().await?;
                 }
             }
+        }
+        if workspace.is_empty() {
+            return Ok(());
         }
         // A failed reattach must not drop a live SSH connection.
         loop {
@@ -181,43 +133,4 @@ fn reattach_requested() -> bool {
             _ => continue,
         }
     }
-}
-
-async fn serve(
-    pipe: NamedPipeServer,
-    screen: &SharedTerminal,
-    input: &mpsc::Sender<Input>,
-) -> io::Result<()> {
-    let (mut reader, mut writer) = tokio::io::split(pipe);
-    let reading = async {
-        loop {
-            let cmd = match protocol::receive(&mut reader).await? {
-                Request::Key(key) => key,
-                Request::End => return Ok(()),
-                _ => return Err(io::ErrorKind::InvalidData.into()),
-            };
-            if matches!(&cmd, Input::Text(s) if s.len() > 16_384) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            input
-                .send(cmd)
-                .await
-                .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        }
-    };
-    let writing = async {
-        let mut first = true;
-        let mut tick = time::interval(Duration::from_millis(16));
-        tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            let frame = screen.lock().await.snapshot(first);
-            if let Some(frame) = frame {
-                protocol::send(&mut writer, &Update::Frame(frame)).await?;
-                first = false;
-            }
-        }
-    };
-    // Only cancel a partially read/written frame when discarding the entire pipe.
-    tokio::select! { result = reading => result, result = writing => result }
 }

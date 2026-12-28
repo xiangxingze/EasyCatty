@@ -46,8 +46,14 @@ async fn peer(pid: u32) {
         send(&mut pipe, &Request::Demo).await.unwrap();
         event = receive(&mut pipe).await.unwrap();
     }
+    let Update::Layout(tabs, Some(1)) = event else {
+        panic!("expected restored tab")
+    };
+    assert_eq!(tabs.len(), 1);
+    assert!(tabs[0].online && tabs[0].connection.is_none());
+    event = receive(&mut pipe).await.unwrap();
     let count = loop {
-        let Update::Frame(frame) = event else {
+        let Update::Frame(1, frame) = event else {
             panic!("expected demo frame")
         };
         assert!(frame.demo);
@@ -59,15 +65,15 @@ async fn peer(pid: u32) {
     println!("[attach:{count}]");
     if count == 20 {
         send(&mut pipe, &Request::End).await.unwrap();
-        while let Ok(Update::Frame(_)) = receive(&mut pipe).await {}
+        while let Ok(Update::Frame(1, _)) = receive(&mut pipe).await {}
         println!("[ended]");
         return;
     }
-    send(&mut pipe, &Request::Key(Input::Text("x".into())))
+    send(&mut pipe, &Request::Key(1, Input::Text("x".into())))
         .await
         .unwrap();
     loop {
-        let Update::Frame(frame) = receive(&mut pipe).await.unwrap() else {
+        let Update::Frame(1, frame) = receive(&mut pipe).await.unwrap() else {
             panic!("demo ended early")
         };
         if frame

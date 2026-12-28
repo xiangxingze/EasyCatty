@@ -2,6 +2,7 @@
 
 mod hosts;
 mod library;
+mod tabs;
 mod terminal;
 #[cfg(test)]
 mod ui_tests;
@@ -13,11 +14,12 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     input::{Input, InputState},
 };
-use protocol::{Failure, Request, Screen, Target, Update};
+use protocol::{Failure, Request, Screen, SessionId, Tab, Target, Update};
 use std::io;
 use tokio::sync::mpsc;
 
-// Keep pipe IO off GPUI's event thread. The UI only sees the newest complete frame.
+// Preserve layout, authentication and disconnection events in order. The host
+// only snapshots the active viewport and never holds a screen lock during IO.
 async fn bridge(
     pid: u32,
     mut requests: mpsc::Receiver<Request>,
@@ -27,7 +29,7 @@ async fn bridge(
     let read = async {
         loop {
             let update = protocol::receive(&mut reader).await?;
-            if updates.force_send(update).is_err() {
+            if updates.send(update).await.is_err() {
                 return Ok(());
             }
         }
@@ -54,6 +56,11 @@ enum Page {
 
 struct EasyCatty {
     page: Page,
+    tabs: Vec<Tab>,
+    active: Option<SessionId>,
+    tab_offset: usize,
+    closing: Option<tabs::Close>,
+    authenticating: bool,
     book: hosts::Book,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -69,7 +76,7 @@ struct EasyCatty {
 impl EasyCatty {
     fn new(pid: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = mpsc::channel(128);
-        let (updates, events) = async_channel::bounded(1);
+        let (updates, events) = async_channel::bounded(3);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -86,8 +93,12 @@ impl EasyCatty {
                     return;
                 }
             }
-            let _ = this.update(cx, |ui, cx| {
-                ui.disconnected(cx);
+            let _ = this.update_in(cx, |ui, window, cx| {
+                if matches!(ui.page, Page::Ending(_)) {
+                    window.remove_window();
+                } else {
+                    ui.disconnected(cx);
+                }
             });
         })
         .detach();
@@ -102,6 +113,11 @@ impl EasyCatty {
     ) -> Self {
         Self {
             page: Page::Waiting("正在连接本机会话进程…"),
+            tabs: vec![],
+            active: None,
+            tab_offset: 0,
+            closing: None,
+            authenticating: false,
             host: cx.new(|cx| InputState::new(window, cx).placeholder("主机名或 IP 地址")),
             port: cx.new(|cx| InputState::new(window, cx).default_value("22")),
             user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
@@ -123,6 +139,9 @@ impl EasyCatty {
         };
         self.error = None;
         self.composition.clear();
+        self.closing = None;
+        self.tabs.clear();
+        self.active = None;
         self.page = Page::Closed(reason);
         cx.notify();
     }
@@ -133,7 +152,33 @@ impl EasyCatty {
             return;
         }
         self.page = match update {
+            Update::Layout(tabs, active) => {
+                self.tabs = tabs;
+                self.active = active;
+                self.last_size = None;
+                self.composition.clear();
+                self.reveal_active(window);
+                if self.authenticating {
+                    self.authenticating = false;
+                    if self.current().is_some_and(|t| t.connection.is_some()) {
+                        self.logged_in(cx);
+                    }
+                } else if let Some(connection) = self.current().and_then(|t| t.connection.clone()) {
+                    self.restore_target(&connection, window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Update::Disconnected(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.online = false;
+                }
+                cx.notify();
+                return;
+            }
             Update::Form(failure) => {
+                self.authenticating = false;
+                self.active = None;
                 self.book.remember = false;
                 self.book.pending = None;
                 self.error = failure.map(|f| match f {
@@ -159,11 +204,11 @@ impl EasyCatty {
                 password.update(cx, |s, cx| s.focus(window, cx));
                 Page::Password(password)
             }
-            Update::Frame(screen) => {
+            Update::Frame(id, screen) => {
+                if self.active != Some(id) {
+                    return;
+                }
                 if !matches!(self.page, Page::Terminal(_)) {
-                    if !screen.demo {
-                        self.logged_in(cx);
-                    }
                     self.focus.focus(window);
                 }
                 Page::Terminal(screen)
@@ -174,7 +219,10 @@ impl EasyCatty {
 
     fn submit(&mut self, request: Request, status: &'static str, cx: &mut Context<Self>) {
         let ending = matches!(request, Request::End);
+        let auth = matches!(request, Request::Authenticate(_));
         if self.requests.try_send(request).is_ok() {
+            self.authenticating = auth;
+            self.active = None;
             self.error = None;
             self.page = if ending {
                 Page::Ending(status)
@@ -204,7 +252,11 @@ impl EasyCatty {
             cx.notify();
             return;
         }
-        self.submit(Request::Connect(target), "正在核对服务器身份…", cx);
+        self.submit(
+            Request::Connect(self.connection(target)),
+            "正在核对服务器身份…",
+            cx,
+        );
     }
 
     fn login(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -226,13 +278,16 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
 
 impl Render for EasyCatty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(action) = self.closing {
+            return self.exit_panel(action, cx).into_any_element();
+        }
         if matches!(self.page, Page::Terminal(_)) {
             return self.terminal(window, cx).into_any_element();
         }
         let mut panel = div()
             .id("connection-form")
             .w(px(494.))
-            .max_h(window.viewport_size().height - px(24.))
+            .max_h(window.viewport_size().height - px(24. + tabs::HEIGHT))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -356,7 +411,7 @@ impl Render for EasyCatty {
         if let Some(error) = self.error {
             panel = panel.child(div().text_sm().text_color(rgb(0xffa692)).child(error));
         }
-        div()
+        let center = div()
             .size_full()
             .flex()
             .items_center()
@@ -373,8 +428,18 @@ impl Render for EasyCatty {
                     .items_center()
                     .justify_center()
                     .child(panel),
-            )
-            .into_any_element()
+            );
+        if matches!(self.page, Page::Form) && !self.tabs.is_empty() {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.tab_bar(window, cx))
+                .child(div().flex_1().min_h_0().child(center))
+                .into_any_element()
+        } else {
+            center.into_any_element()
+        }
     }
 }
 
@@ -420,6 +485,11 @@ fn main() {
         };
         cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| EasyCatty::new(pid, window, cx));
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |ui, cx| ui.request_exit(cx))
+                    .unwrap_or(true)
+            });
             cx.new(|cx| Root::new(view, window, cx))
         })
         .expect("Cannot open EasyCatty window");

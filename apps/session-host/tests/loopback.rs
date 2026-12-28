@@ -161,14 +161,14 @@ async fn run(bash: PathBuf, soak: bool, use_key: bool) {
 }
 
 async fn key(p: &mut NamedPipeClient, k: Input) {
-    send(p, &Request::Key(k)).await.unwrap();
+    send(p, &Request::Key(1, k)).await.unwrap();
 }
 async fn text(p: &mut NamedPipeClient, t: &str) {
     key(p, Input::Text(t.into())).await;
 }
 async fn frame(p: &mut NamedPipeClient, needle: &str) -> String {
     loop {
-        let Update::Frame(f) = receive(p).await.expect("no terminal frame") else {
+        let Update::Frame(1, f) = receive(p).await.expect("no terminal frame") else {
             panic!("not connected")
         };
         if let Some(line) = f.lines.iter().rev().find(|s| s.contains(needle)) {
@@ -190,7 +190,16 @@ async fn peer(pid: u32) {
             user: "fixture".into(),
             pin: env::var("EC_PIN").unwrap(),
         };
-        send(&mut p, &Request::Connect(target)).await.unwrap();
+        send(
+            &mut p,
+            &Request::Connect(protocol::Connection {
+                target,
+                identity: None,
+                profile: None,
+            }),
+        )
+        .await
+        .unwrap();
         assert!(matches!(receive(&mut p).await.unwrap(), Update::Password));
         let value = env::var("EC_FIXTURE").unwrap();
         let credential = if env::var("EC_KEY").unwrap() == "yes" {
@@ -209,6 +218,11 @@ async fn peer(pid: u32) {
         send(&mut p, &Request::Authenticate(credential))
             .await
             .unwrap();
+        let Update::Layout(tabs, Some(1)) = receive(&mut p).await.unwrap() else {
+            panic!("no SSH session")
+        };
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].online && tabs[0].connection.is_some());
         frame(&mut p, "EC_READY").await;
         key(&mut p, Input::Resize(Size { cols: 89, rows: 26 })).await;
         text(&mut p, "ab中文x").await;
@@ -227,7 +241,7 @@ async fn peer(pid: u32) {
         text(&mut p, "\x03").await;
         // Vim may discard queued keys on interrupt. Wait until normal mode has redrawn.
         loop {
-            let Update::Frame(f) = receive(&mut p).await.unwrap() else {
+            let Update::Frame(1, f) = receive(&mut p).await.unwrap() else {
                 panic!("Vim disconnected")
             };
             if f.cursor == Some((1, 0)) && f.lines[0].starts_with("EZC_VIM") {
@@ -237,7 +251,12 @@ async fn peer(pid: u32) {
         text(&mut p, ":q!\r").await;
         frame(&mut p, "EC_COUNT:").await
     } else {
-        let Update::Frame(f) = event else {
+        let Update::Layout(tabs, Some(1)) = event else {
+            panic!("missing restored layout")
+        };
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].online);
+        let Update::Frame(1, f) = receive(&mut p).await.unwrap() else {
             panic!("relogin requested")
         };
         assert_eq!(f.size, Size { cols: 89, rows: 26 });

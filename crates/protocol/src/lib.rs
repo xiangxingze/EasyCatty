@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 pub const BACKGROUND: u32 = 0x0b121d;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -71,13 +71,34 @@ impl Target {
     }
 }
 
+// IDs are never reused during one host's lifetime. Input is always addressed,
+// never implicitly delivered to whichever tab was selected most recently.
+pub type SessionId = u64;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Connection {
+    pub target: Target,
+    pub identity: Option<i64>,
+    pub profile: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Tab {
+    pub id: SessionId,
+    pub connection: Option<Connection>,
+    pub online: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    New,
+    Select(SessionId),
+    Close(SessionId),
     Demo,
-    Connect(Target),
+    Connect(Connection),
     Authenticate(Credential),
     Cancel,
-    Key(Input),
+    Key(SessionId, Input),
     End,
 }
 
@@ -91,7 +112,9 @@ pub enum Credential {
 pub enum Update {
     Form(Option<Failure>),
     Password,
-    Frame(Screen),
+    Layout(Vec<Tab>, Option<SessionId>),
+    Disconnected(SessionId),
+    Frame(SessionId, Screen),
 }
 
 // Offsets are UTF-8 bytes; columns and widths are terminal cells, not glyph counts.

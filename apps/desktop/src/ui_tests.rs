@@ -52,16 +52,30 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
         assert_eq!(field.read(cx).value().as_ref(), "x");
     });
     apply(
-        Update::Frame(Screen {
-            size: Size::INITIAL,
-            lines: vec![],
-            spans: vec![],
-            cursor: Some((0, 0)),
-            demo: false,
-        }),
+        Update::Layout(
+            vec![protocol::Tab {
+                id: 1,
+                connection: None,
+                online: true,
+            }],
+            Some(1),
+        ),
         cx,
     );
-    assert!(matches!(rx.try_recv(), Ok(Request::Key(Key::Resize(_)))));
+    apply(
+        Update::Frame(
+            1,
+            Screen {
+                size: Size::INITIAL,
+                lines: vec![],
+                spans: vec![],
+                cursor: Some((0, 0)),
+                demo: false,
+            },
+        ),
+        cx,
+    );
+    assert!(matches!(rx.try_recv(), Ok(Request::Key(1, Key::Resize(_)))));
     cx.update(|w, cx| {
         view.update(cx, |ui, cx| {
             assert!(ui.focus.is_focused(w));
@@ -73,7 +87,7 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("a enter backspace left ctrl-c tab");
     let mut got = Vec::new();
-    while let Ok(Request::Key(key)) = rx.try_recv() {
+    while let Ok(Request::Key(1, key)) = rx.try_recv() {
         got.push(key)
     }
     assert_eq!(
@@ -241,4 +255,71 @@ fn only_successful_explicit_remember_writes_credentials(cx: &mut TestAppContext)
             }
         })
     });
+}
+
+fn demo_frame(id: u64) -> Update {
+    Update::Frame(
+        id,
+        Screen {
+            size: Size::INITIAL,
+            lines: vec![format!("tab-{id}")],
+            spans: vec![],
+            cursor: Some((0, 0)),
+            demo: true,
+        },
+    )
+}
+
+#[gpui::test]
+fn tab_switch_requires_fresh_frame_and_disconnect_is_local(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let layout = |active| {
+        Update::Layout(
+            (1..=30)
+                .map(|id| protocol::Tab {
+                    id,
+                    connection: None,
+                    online: true,
+                })
+                .collect(),
+            Some(active),
+        )
+    };
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(layout(1), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            ui.replace_and_mark_text_in_range(None, "abc", None, w, cx);
+            ui.switch(30, cx);
+            assert!(rx.try_recv().is_err());
+            ui.unmark_text(w, cx);
+            ui.switch(30, cx);
+            assert!(matches!(rx.try_recv(), Ok(Request::Select(30))));
+            ui.apply(demo_frame(1), w, cx);
+            ui.replace_text_in_range(None, "stale", w, cx);
+            ui.apply(layout(30), w, cx);
+            ui.replace_text_in_range(None, "not-ready", w, cx);
+            assert!(rx.try_recv().is_err());
+            ui.apply(demo_frame(30), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            assert!(matches!(&ui.page, Page::Terminal(f) if f.lines[0]=="tab-30"));
+            assert!(ui.tab_offset > 0);
+            ui.apply(Update::Disconnected(1), w, cx);
+            ui.replace_text_in_range(None, "target", w, cx);
+            assert!(matches!(rx.try_recv(),Ok(Request::Key(30,Key::Text(s))) if s=="target"));
+            assert!(!ui.request_exit(cx));
+            ui.replace_text_in_range(None, "blocked", w, cx);
+            assert!(rx.try_recv().is_err());
+            ui.closing = None;
+            ui.replace_text_in_range(None, "resume", w, cx);
+            assert!(matches!(rx.try_recv(),Ok(Request::Key(30,Key::Text(s))) if s=="resume"));
+            ui.apply(Update::Disconnected(30), w, cx);
+            ui.replace_text_in_range(None, "offline", w, cx);
+            assert!(rx.try_recv().is_err());
+            assert!(matches!(&ui.page,Page::Terminal(f) if f.lines[0]=="tab-30"));
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a enter ctrl-c");
+    assert!(rx.try_recv().is_err());
 }

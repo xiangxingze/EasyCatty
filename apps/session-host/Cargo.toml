@@ -22,3 +22,7 @@ harness = false
 [[test]]
 name = "loopback"
 harness = false
+
+[[test]]
+name = "workspace"
+harness = false

@@ -1,0 +1,324 @@
+//! Ten isolated SSH transports. The server only echoes fixed markers, never executes input.
+use protocol::{Connection, Credential, Input, Request, Target, Update, pipe, receive, send};
+use russh::{
+    Channel, ChannelId, Pty,
+    keys::{Algorithm, HashAlg, PrivateKey},
+    server::{self, Session},
+};
+use std::{
+    env, fs,
+    net::Ipv4Addr,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, windows::named_pipe::NamedPipeClient},
+    process::Command,
+    time::{sleep, timeout},
+};
+
+const COUNT: u64 = 10;
+struct Echo {
+    id: u64,
+    secret: String,
+    received: Arc<Mutex<Vec<String>>>,
+}
+impl server::Handler for Echo {
+    type Error = russh::Error;
+    async fn auth_password(
+        &mut self,
+        user: &str,
+        password: &str,
+    ) -> Result<server::Auth, Self::Error> {
+        Ok(
+            if user == format!("test-{}", self.id) && password == self.secret {
+                server::Auth::Accept
+            } else {
+                server::Auth::reject()
+            },
+        )
+    }
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        s.channel_success(id)
+    }
+    async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
+        s.channel_success(id)?;
+        let handle = s.handle();
+        let source = self.id;
+        tokio::spawn(async move {
+            // Keep row one for acknowledgments. Refresh eight rows every 20 ms.
+            let mut timer = tokio::time::interval(Duration::from_millis(20));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            for seq in 0u64.. {
+                timer.tick().await;
+                let text = format!(
+                    "\x1b[2;1H{}",
+                    format!("stream-{source:02}:{seq:010} {}\r\n", ".".repeat(48)).repeat(8)
+                );
+                if handle.data(id, text.into_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(())
+    }
+    async fn data(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let marker = std::str::from_utf8(data).unwrap();
+        self.received.lock().unwrap().push(marker.to_owned());
+        if marker == "disconnect" {
+            s.eof(id)?;
+            return s.close(id);
+        }
+        s.data(id, format!("\x1b[H\x1b[2K{marker}").into_bytes())
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let arg = env::args().nth(1).unwrap_or_default();
+    if let Ok(pid) = arg.parse::<u32>() {
+        return peer(pid).await;
+    }
+    timeout(Duration::from_secs(65), run(arg == "--gui"))
+        .await
+        .expect("workspace timeout");
+}
+
+async fn run(gui: bool) {
+    let me = env::current_exe().unwrap();
+    let tmp = tempfile::tempdir_in(me.parent().unwrap()).unwrap();
+    let dir = tmp.path();
+    let host = dir.join("session-host.exe");
+    let ui = dir.join("desktop.exe");
+    fs::copy(env!("CARGO_BIN_EXE_session-host"), &host).unwrap();
+    fs::copy(me, &ui).unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let mut config = server::Config::default();
+    config.keys.push(key);
+    let config = Arc::new(config);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let secret = format!("{:032x}", rand::random::<u128>());
+    let mut child = Command::new(host)
+        .current_dir(dir)
+        .env("APPDATA", dir)
+        .env("LOCALAPPDATA", dir)
+        .env("EC_PIN", pin)
+        .env("EC_PORT", listener.local_addr().unwrap().port().to_string())
+        .env("EC_FIXTURE", &secret)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut servers = vec![];
+    for id in 1..=COUNT {
+        let (socket, _) = listener.accept().await.unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let echo = Echo {
+            id,
+            secret: secret.clone(),
+            received: received.clone(),
+        };
+        let stream = server::run_stream(config.clone(), socket, echo)
+            .await
+            .unwrap();
+        servers.push((id, received, tokio::spawn(stream)));
+    }
+    drop(listener);
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut report = vec![];
+    reader.read_until(b'>', &mut report).await.unwrap();
+    let line = String::from_utf8(report).unwrap();
+    let metrics = line
+        .lines()
+        .find(|s| s.starts_with("roundtrip:"))
+        .expect("first peer failed");
+    println!("{metrics}");
+    if gui {
+        // Optional manual working-set sample. Close only this test window, retaining sessions.
+        let desktop = env::args().nth(2).expect("--gui <desktop.exe>");
+        fs::copy(desktop, &ui).unwrap();
+        println!("sample: host PID {}", child.id().unwrap());
+    }
+    sleep(Duration::from_millis(300)).await;
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"\n")
+        .await
+        .unwrap();
+    if gui {
+        let mut prompt = vec![];
+        reader.read_until(b'>', &mut prompt).await.unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"q\n")
+            .await
+            .unwrap();
+    }
+    assert!(child.wait().await.unwrap().success());
+    for (id, received, server) in servers {
+        let _ = timeout(Duration::from_secs(4), server)
+            .await
+            .expect("transport not released")
+            .unwrap();
+        let mut expected: Vec<_> = (0..5).map(|n| format!("tab-{id:02}-{n}")).collect();
+        if !gui && id != 4 {
+            expected.push(if id == 7 {
+                "disconnect".to_string()
+            } else {
+                format!("again-{id:02}")
+            });
+        }
+        assert_eq!(*received.lock().unwrap(), expected);
+    }
+    println!("PASS: ten SSH sessions, exact per-transport byte sequences, clean release");
+}
+
+async fn event(p: &mut NamedPipeClient) -> Update {
+    loop {
+        let update = receive(p).await.unwrap();
+        if !matches!(update, Update::Frame(..)) {
+            return update;
+        }
+    }
+}
+async fn mark(p: &mut NamedPipeClient, id: u64, marker: String) {
+    send(p, &Request::Select(id)).await.unwrap();
+    // Simulate delayed input from a stale tab in the same request burst.
+    send(
+        p,
+        &Request::Key(id % COUNT + 1, Input::Text("stale".into())),
+    )
+    .await
+    .unwrap();
+    send(p, &Request::Key(id, Input::Text(marker.clone())))
+        .await
+        .unwrap();
+    assert!(matches!(event(p).await,Update::Layout(_,Some(active)) if active==id));
+    loop {
+        let Update::Frame(active, f) = receive(p).await.unwrap() else {
+            panic!("missing frame")
+        };
+        assert_eq!(active, id);
+        if !f.lines[1].is_empty() {
+            assert!(f.lines[1].starts_with(&format!("stream-{id:02}:")))
+        }
+        if f.lines[0] == marker && !f.lines[1].is_empty() {
+            return;
+        }
+    }
+}
+async fn peer(pid: u32) {
+    pipe::verify_host_image(pid).unwrap();
+    let mut p = pipe::connect(pid).unwrap();
+    let first = event(&mut p).await;
+    if matches!(first, Update::Form(None)) {
+        for id in 1..=COUNT {
+            if id > 1 {
+                send(&mut p, &Request::New).await.unwrap();
+                assert!(matches!(event(&mut p).await, Update::Layout(_, None)));
+                assert!(matches!(event(&mut p).await, Update::Form(None)));
+            }
+            let target = Target {
+                host: Ipv4Addr::LOCALHOST.to_string(),
+                port: env::var("EC_PORT").unwrap().parse().unwrap(),
+                user: format!("test-{id}"),
+                pin: env::var("EC_PIN").unwrap(),
+            };
+            send(
+                &mut p,
+                &Request::Connect(Connection {
+                    target,
+                    identity: Some(id as i64),
+                    profile: None,
+                }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(event(&mut p).await, Update::Password));
+            send(
+                &mut p,
+                &Request::Authenticate(Credential::Password(env::var("EC_FIXTURE").unwrap())),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(event(&mut p).await,Update::Layout(tabs,Some(active)) if active==id && tabs.len()==id as usize)
+            );
+        }
+        let mut times = vec![];
+        for n in 0..5 {
+            for id in 1..=COUNT {
+                let start = Instant::now();
+                mark(&mut p, id, format!("tab-{id:02}-{n}")).await;
+                times.push(start.elapsed().as_micros());
+            }
+        }
+        times.sort();
+        println!(
+            "roundtrip: 50 samples, median={} us p95={} us max={} us",
+            times[24], times[47], times[49]
+        );
+        return;
+    }
+    let Update::Layout(tabs, Some(COUNT)) = first else {
+        panic!("layout not restored")
+    };
+    assert_eq!(tabs.len(), COUNT as usize);
+    for (n, tab) in tabs.iter().enumerate() {
+        assert_eq!(tab.id, n as u64 + 1);
+        assert!(tab.online && tab.connection.as_ref().unwrap().identity == Some(tab.id as i64));
+    }
+    assert!(
+        matches!(receive(&mut p).await.unwrap(),Update::Frame(COUNT,f) if f.lines[0]=="tab-10-4")
+    );
+    send(&mut p, &Request::Close(4)).await.unwrap();
+    assert!(
+        matches!(event(&mut p).await,Update::Layout(tabs,Some(COUNT)) if tabs.len()==9 && !tabs.iter().any(|t|t.id==4))
+    );
+    send(&mut p, &Request::Select(7)).await.unwrap();
+    assert!(matches!(event(&mut p).await, Update::Layout(_, Some(7))));
+    send(&mut p, &Request::Key(7, Input::Text("disconnect".into())))
+        .await
+        .unwrap();
+    assert!(matches!(event(&mut p).await, Update::Disconnected(7)));
+    send(&mut p, &Request::Key(7, Input::Text("late".into())))
+        .await
+        .unwrap();
+    for id in (1..=COUNT).filter(|i| *i != 4 && *i != 7) {
+        mark(&mut p, id, format!("again-{id:02}")).await;
+    }
+    send(&mut p, &Request::End).await.unwrap();
+    while let Ok(Update::Frame(..)) = receive(&mut p).await {}
+}
