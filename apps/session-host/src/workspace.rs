@@ -33,6 +33,29 @@ impl Workspace {
         self.sessions.is_empty()
     }
 
+    pub fn tray_items(&self) -> Vec<crate::tray::Item> {
+        self.sessions
+            .iter()
+            .map(|s| crate::tray::Item {
+                id: s.tab.id,
+                label: s
+                    .tab
+                    .connection
+                    .as_ref()
+                    .map_or_else(|| "离线演示".into(), |c| c.target.host.clone()),
+                task: s.worker.abort_handle(),
+            })
+            .collect()
+    }
+
+    pub fn select(&mut self, id: SessionId) -> bool {
+        let present = self.sessions.iter().any(|s| s.tab.id == id);
+        if present {
+            self.active = Some(id)
+        }
+        present
+    }
+
     fn current(&self) -> Option<&Session> {
         self.sessions.iter().find(|s| Some(s.tab.id) == self.active)
     }
@@ -159,9 +182,8 @@ impl Workspace {
                         layout = true;
                     }
                     Request::Select(id) => {
-                        if self.sessions.iter().any(|s| s.tab.id == id) {
+                        if self.select(id) {
                             pending = None;
-                            self.active = Some(id);
                         }
                         layout = true;
                     }
@@ -202,5 +224,29 @@ impl Workspace {
             }
         };
         tokio::select! {result=reading=>result,result=serving=>result}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tray_choice_restores_the_same_terminal_after_a_gap() {
+        let mut ws = Workspace::default();
+        for _ in 0..3 {
+            ws.open(None)
+        }
+        ws.close(1);
+        let menu = ws.tray_items();
+        assert_eq!(menu.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2, 3]);
+        assert!(!ws.select(1));
+        let screen = ws.sessions[0].screen.clone();
+        assert!(ws.select(menu[0].id));
+        assert!(Arc::ptr_eq(&screen, &ws.current().unwrap().screen));
+        ws.close(2);
+        assert_eq!(ws.active, Some(3));
+        assert!(!ws.select(menu[0].id));
+        assert_eq!(ws.active, Some(3));
     }
 }

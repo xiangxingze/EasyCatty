@@ -1,6 +1,7 @@
 //! The host owns every session, not the GPUI window.
 mod ssh;
 mod terminal;
+mod tray;
 mod workspace;
 
 use anyhow::{Context, Result, ensure};
@@ -76,7 +77,7 @@ async fn demo_loop(screen: SharedTerminal, mut input: mpsc::Receiver<Input>) {
             }
         }
         let frame = format!(
-            "\x1b[H\x1b[2JEasyCatty  /  离线演示\r\n\r\n会话已运行 {} 秒\r\n\r\n输入一段测试文字，关闭窗口后在控制台按 Enter 接回。\r\n此处不会执行命令。回车清空输入。\r\n\r\n> {text}",
+            "\x1b[H\x1b[2JEasyCatty  /  离线演示\r\n\r\n会话已运行 {} 秒\r\n\r\n输入测试文字，保留并关闭窗口后从系统托盘接回。\r\n此处不会执行命令。回车清空输入。\r\n\r\n> {text}",
             start.elapsed().as_secs()
         );
         screen.lock().await.feed(frame.as_bytes());
@@ -85,6 +86,7 @@ async fn demo_loop(screen: SharedTerminal, mut input: mpsc::Receiver<Input>) {
 
 async fn supervise(mut desktop: Desktop) -> Result<()> {
     let mut workspace = workspace::Workspace::default();
+    let console = std::env::args().nth(1).as_deref() == Some("--console");
     loop {
         let Desktop { server, mut child } = desktop;
         tokio::select! {
@@ -102,11 +104,23 @@ async fn supervise(mut desktop: Desktop) -> Result<()> {
         // A failed reattach must not drop a live SSH connection.
         loop {
             let (answer, choice) = oneshot::channel();
+            let items = workspace.tray_items();
             std::thread::spawn(move || {
-                let _ = answer.send(reattach_requested());
+                let action = if console { None } else { tray::wait(&items) };
+                let _ = answer.send(action.unwrap_or_else(|| {
+                    if reattach_requested() {
+                        tray::Action::Open
+                    } else {
+                        tray::Action::End
+                    }
+                }));
             });
-            if !choice.await? {
-                return Ok(());
+            match choice.await? {
+                tray::Action::End => return Ok(()),
+                tray::Action::Tab(id) => {
+                    workspace.select(id);
+                }
+                tray::Action::Open => {}
             }
             match Desktop::open().await {
                 Ok(next) => {

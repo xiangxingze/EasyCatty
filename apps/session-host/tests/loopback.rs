@@ -98,6 +98,7 @@ async fn run(bash: PathBuf, soak: bool, use_key: bool) {
 
     let rounds = if soak { 20 } else { 2 };
     let mut host = Command::new(host)
+        .arg("--console")
         .current_dir(dir)
         .env("EC_PORT", port.to_string())
         .env("EC_KEY", if use_key { "yes" } else { "no" })

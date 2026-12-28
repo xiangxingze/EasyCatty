@@ -16,6 +16,7 @@ async fn main() {
     std::fs::copy(env!("CARGO_BIN_EXE_session-host"), &host).unwrap();
     std::fs::copy(me, dir.path().join("desktop.exe")).unwrap();
     let mut child = Command::new(host)
+        .arg("--console")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

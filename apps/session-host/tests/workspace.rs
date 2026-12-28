@@ -129,6 +129,7 @@ async fn run(gui: bool, paste: bool) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let secret = format!("{:032x}", rand::random::<u128>());
     let mut child = Command::new(host)
+        .arg("--console")
         .current_dir(dir)
         .env("APPDATA", dir)
         .env("LOCALAPPDATA", dir)
