@@ -8,7 +8,7 @@ pub mod files;
 pub mod pipe;
 
 const VERSION: u8 = 7;
-pub const BACKGROUND: u32 = 0x0b121d;
+pub const BACKGROUND: u32 = 0x090c10;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

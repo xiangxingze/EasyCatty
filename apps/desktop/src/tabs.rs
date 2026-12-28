@@ -20,7 +20,7 @@ impl EasyCatty {
     }
 
     fn capacity(w: &Window) -> usize {
-        ((f32::from(w.viewport_size().width) - 230.) / 168.).max(1.) as usize
+        ((f32::from(w.viewport_size().width) - 420.) / 168.).max(1.) as usize
     }
 
     pub fn reveal_active(&mut self, w: &Window) {
@@ -67,12 +67,41 @@ impl EasyCatty {
             .items_center()
             .flex_shrink_0()
             .gap_1()
-            .px_2()
+            .pl_3()
             .h(px(HEIGHT))
             .bg(rgb(theme::CHROME))
             .border_b_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
-            .text_color(rgb(theme::TEXT));
+            .text_color(rgb(theme::TEXT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pr_3()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_md()
+                            .bg(rgba(theme::ACCENT_BG))
+                            .border_1()
+                            .border_color(rgba(theme::ACCENT_BORDER))
+                            .font_family("Consolas")
+                            .font_weight(FontWeight::BOLD)
+                            .text_xs()
+                            .text_color(rgb(theme::ACCENT_TEXT))
+                            .child(">_"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child("EasyCatty"),
+                    ),
+            );
         if start > 0 {
             bar = bar.child(
                 Button::new("previous")
@@ -179,30 +208,100 @@ impl EasyCatty {
                     })),
             );
         }
+        if !self.tabs.is_empty() {
+            bar = bar.child(
+                Button::new("new-tab")
+                    .debug_selector(|| "new-tab".into())
+                    .xsmall()
+                    .ghost()
+                    .label("＋ 新建")
+                    .on_click(cx.listener(|ui, _, w, cx| {
+                        if !ui.composition.is_empty() {
+                            return;
+                        }
+                        ui.select_host(0, w, cx);
+                        ui.submit(Request::New, "正在打开主机库…", cx);
+                    })),
+            );
+        }
+        let maximized = w.is_maximized();
         bar.child(
-            Button::new("new-tab")
-                .debug_selector(|| "new-tab".into())
-                .xsmall()
-                .ghost()
-                .label("＋ 新建")
-                .on_click(cx.listener(|ui, _, w, cx| {
-                    if !ui.composition.is_empty() {
-                        return;
-                    }
-                    ui.select_host(0, w, cx);
-                    ui.submit(Request::New, "正在打开主机库…", cx);
-                })),
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
         )
-        .child(div().flex_1())
+        .when(!self.tabs.is_empty(), |bar| {
+            bar.child(
+                div().pr_1().child(
+                    Button::new("exit")
+                        .debug_selector(|| "exit".into())
+                        .xsmall()
+                        .ghost()
+                        .label("退出")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.request_exit(cx);
+                        })),
+                ),
+            )
+        })
         .child(
-            Button::new("exit")
-                .debug_selector(|| "exit".into())
-                .xsmall()
-                .ghost()
-                .label("退出")
-                .on_click(cx.listener(|ui, _, _, cx| {
-                    ui.request_exit(cx);
-                })),
+            div()
+                .flex()
+                .items_center()
+                .h_full()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("win-min")
+                        .w(px(44.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .window_control_area(WindowControlArea::Min)
+                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                        .child(div().w(px(10.)).h(px(1.)).bg(rgb(theme::TEXT_MUTED))),
+                )
+                .child(
+                    div()
+                        .id("win-max")
+                        .w(px(44.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .window_control_area(WindowControlArea::Max)
+                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                        .child(if maximized {
+                            div()
+                                .w(px(9.))
+                                .h(px(9.))
+                                .border_1()
+                                .border_color(rgb(theme::TEXT_MUTED))
+                                .rounded(px(1.))
+                        } else {
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .border_1()
+                                .border_color(rgb(theme::TEXT_MUTED))
+                        }),
+                )
+                .child(
+                    div()
+                        .id("win-close")
+                        .w(px(46.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .window_control_area(WindowControlArea::Close)
+                        .hover(|s| s.bg(rgb(0xdc2626)).text_color(rgb(0xffffff)))
+                        .child("×"),
+                ),
         )
     }
 

@@ -99,12 +99,20 @@ impl Book {
         self.selected != 0
     }
 
-    pub fn is_favorite(&self) -> bool {
-        self.favorite
-    }
-
     pub fn selected_name(&self) -> Option<&str> {
         self.selected().map(|h| h.name.as_str())
+    }
+
+    pub fn host_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn favorite_count(&self) -> usize {
+        self.rows.iter().filter(|h| h.favorite).count()
+    }
+
+    pub fn identity_count(&self) -> usize {
+        self.identities.len()
     }
 }
 
@@ -339,54 +347,201 @@ impl EasyCatty {
         actions
     }
 
-    pub fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    pub fn nav_rail(&self, cx: &mut Context<Self>) -> Div {
         let book = &self.book;
-        let query = book.search.read(cx).value().trim().to_lowercase();
-        let mut indexes: Vec<_> = (0..book.rows.len())
-            .filter(|&i| book.rows[i].matches(&query, book.filter))
-            .collect();
-        if book.filter == Filter::Recent {
-            indexes.sort_by_key(|&i| std::cmp::Reverse(book.rows[i].recent));
-        }
-        let mut tabs = div()
-            .flex()
-            .gap_1()
-            .p_1()
-            .rounded_lg()
-            .bg(rgb(theme::CANVAS))
-            .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE));
-        for (filter, label) in [
-            (Filter::All, "全部"),
-            (Filter::Favorites, "收藏"),
-            (Filter::Recent, "最近"),
-        ] {
-            let button = Button::new(label).xsmall().label(label);
-            let button = if book.filter == filter {
-                button.primary()
-            } else {
-                button.ghost()
+        let on_hosts = matches!(self.page, Page::Form);
+        let nav_row =
+            |id: &'static str, label: &'static str, badge: Option<String>, active: bool| {
+                div()
+                    .id(id)
+                    .px_3()
+                    .py(px(7.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_1()
+                    .border_color(if active {
+                        rgba(theme::ACCENT_BORDER)
+                    } else {
+                        rgb(theme::SIDEBAR).into()
+                    })
+                    .bg(rgb(if active {
+                        theme::SELECTED
+                    } else {
+                        theme::SIDEBAR
+                    }))
+                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if active {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            }))
+                            .child(label),
+                    )
+                    .when_some(badge, |row, count| {
+                        row.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(rgb(theme::ELEVATED))
+                                .font_family("Consolas")
+                                .text_xs()
+                                .text_color(rgb(if active {
+                                    theme::ACCENT_TEXT
+                                } else {
+                                    theme::TEXT_DIM
+                                }))
+                                .child(count),
+                        )
+                    })
             };
-            tabs = tabs.child(div().flex_1().child(button.w_full().on_click(cx.listener(
-                move |ui, _, _, cx| {
-                    ui.book.filter = filter;
-                    ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                    cx.notify();
-                },
-            ))));
-        }
-        let mut left = div()
-            .w(px(288.))
+        let active_jobs = self.jobs.iter().filter(|t| t.state.active()).count();
+        div()
+            .w(px(208.))
             .h_full()
-            .p_4()
+            .flex_shrink_0()
+            .p_3()
             .bg(rgb(theme::SIDEBAR))
             .border_r_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_3()
+                            .pb_1()
+                            .child(theme::section_label("主机工作台")),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-all",
+                            "全部主机",
+                            Some(book.host_count().to_string()),
+                            on_hosts && book.filter == Filter::All,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.page = Page::Form;
+                            ui.error = None;
+                            ui.book.filter = Filter::All;
+                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-fav",
+                            "星标收藏",
+                            Some(book.favorite_count().to_string()),
+                            on_hosts && book.filter == Filter::Favorites,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.page = Page::Form;
+                            ui.error = None;
+                            ui.book.filter = Filter::Favorites;
+                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-recent",
+                            "最近连接",
+                            None,
+                            on_hosts && book.filter == Filter::Recent,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.page = Page::Form;
+                            ui.error = None;
+                            ui.book.filter = Filter::Recent;
+                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_3()
+                            .pb_1()
+                            .child(theme::section_label("凭据与管理")),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-identities",
+                            "身份与密钥",
+                            Some(book.identity_count().to_string()),
+                            matches!(self.page, Page::Identities),
+                        )
+                        .on_click(cx.listener(|ui, _, w, cx| {
+                            ui.error = ui.book.refresh().err();
+                            if ui.error.is_none() {
+                                let user = ui.user.read(cx).value();
+                                ui.book
+                                    .identity_user
+                                    .update(cx, |s, cx| s.set_value(user, w, cx));
+                                ui.book.removing = None;
+                                ui.page = Page::Identities;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-transfers",
+                            "传输队列",
+                            (active_jobs > 0).then(|| active_jobs.to_string()),
+                            self.queue_visible,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.error = None;
+                            ui.queue_visible = true;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-maintenance",
+                            "备份与诊断",
+                            None,
+                            matches!(self.page, Page::Maintenance),
+                        )
+                        .debug_selector(|| "maintenance".into())
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.error = None;
+                            ui.page = Page::Maintenance;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .pt_3()
+                    .px_2()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -395,180 +550,317 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child("主机库"),
-                            )
-                            .child(theme::pill(
-                                format!("{}", indexes.len()),
-                                theme::TEXT_MUTED,
-                                theme::INFO_BG,
+                            .child(theme::dot(if book.db.is_ok() {
+                                theme::ACCENT
+                            } else {
+                                theme::DANGER
+                            }))
+                            .child(div().text_xs().text_color(rgb(theme::TEXT_DIM)).child(
+                                if book.db.is_ok() {
+                                    "本地库就绪"
+                                } else {
+                                    "本地库异常"
+                                },
                             )),
                     )
                     .child(
-                        Button::new("new")
-                            .small()
-                            .label("＋ 新建")
-                            .on_click(cx.listener(|ui, _, w, cx| ui.select_host(0, w, cx))),
+                        div()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_DIM))
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
+            )
+    }
+
+    pub fn host_hub(&self, cx: &mut Context<Self>) -> Div {
+        let book = &self.book;
+        let query = book.search.read(cx).value().trim().to_lowercase();
+        let mut indexes: Vec<_> = (0..book.rows.len())
+            .filter(|&i| book.rows[i].matches(&query, book.filter))
+            .collect();
+        if book.filter == Filter::Recent {
+            indexes.sort_by_key(|&i| std::cmp::Reverse(book.rows[i].recent));
+        }
+        let heading = match book.filter {
+            Filter::All => "全部主机",
+            Filter::Favorites => "星标收藏",
+            Filter::Recent => "最近连接",
+        };
+        let toolbar = div()
+            .h(px(54.))
+            .flex_shrink_0()
+            .px_5()
+            .bg(rgb(theme::CHROME))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child(heading),
+                    )
+                    .child(theme::pill(
+                        format!("{}", indexes.len()),
+                        theme::TEXT_MUTED,
+                        theme::INFO_BG,
+                    )),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .debug_selector(|| "host-search".into())
                     .child(Input::new(&book.search).small()),
             )
-            .child(tabs);
-        let footer = div()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
             .child(
-                Button::new("maintenance")
+                Button::new("new")
                     .small()
-                    .ghost()
-                    .w_full()
-                    .label("备份、恢复与诊断")
-                    .debug_selector(|| "maintenance".into())
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.error = None;
-                        ui.page = Page::Maintenance;
-                        cx.notify();
-                    })),
+                    .primary()
+                    .label("＋ 新建主机")
+                    .on_click(cx.listener(|ui, _, w, cx| ui.select_host(0, w, cx))),
             );
+        let stage = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(theme::CANVAS))
+            .flex()
+            .flex_col()
+            .child(toolbar);
         if let Err(e) = book.db {
-            return left
-                .child(div().flex_1().child(theme::alert(e)))
-                .child(footer);
+            return stage.child(div().p_5().child(theme::alert(e)));
         }
         if indexes.is_empty() {
-            return left
-                .child(
-                    div()
-                        .flex_1()
-                        .py_6()
-                        .px_3()
-                        .rounded_lg()
-                        .bg(rgb(theme::CANVAS))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_DIM))
-                        .child(if book.rows.is_empty() {
-                            "填写右侧信息并保存主机，或直接快速连接。"
-                        } else {
-                            "没有匹配的主机。"
-                        }),
+            let (title, desc) = if book.rows.is_empty() {
+                (
+                    "暂无已保存主机",
+                    "在右侧面板填写主机地址、用户名与指纹即可立即连接，或保存常用服务器到主机库。",
                 )
-                .child(footer);
-        }
-        left = left.child(
-            uniform_list(
-                "hosts",
-                indexes.len(),
-                cx.processor(move |ui, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .filter_map(|index| {
-                            let h = ui.book.rows.get(*indexes.get(index)?)?;
-                            let id = h.id;
-                            let selected = id == ui.book.selected;
-                            let missing_id = h
-                                .identity
-                                .is_some_and(|id| !ui.book.identities.iter().any(|i| i.id == id));
-                            let mut meta = div().flex().items_center().gap_1().overflow_hidden();
-                            if !h.group.is_empty() {
-                                meta = meta.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
-                            }
-                            if !h.tags.is_empty() {
-                                meta = meta.child(theme::chip(h.tags.clone(), theme::TEXT_MUTED));
-                            }
-                            Some(
+            } else {
+                ("没有匹配的主机", "尝试调整搜索关键词或切换左侧筛选分类。")
+            };
+            return stage.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .child(
+                        div()
+                            .max_w(px(400.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_3()
+                            .child(
                                 div()
-                                    .id(("host", id as usize))
-                                    .debug_selector(|| format!("profile-{id}"))
-                                    .h(px(78.))
-                                    .pb(px(6.))
-                                    .child(
-                                        div()
-                                            .size_full()
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .border_1()
-                                            .border_color(if selected {
-                                                rgba(theme::ACCENT_BORDER)
-                                            } else {
-                                                rgb(theme::BORDER_SUBTLE).into()
-                                            })
-                                            .bg(rgb(if selected {
-                                                theme::SELECTED
-                                            } else {
-                                                theme::SURFACE
-                                            }))
-                                            .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .flex_col()
-                                            .justify_center()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(theme::TEXT))
-                                                            .child(h.name.clone()),
-                                                    )
-                                                    .when(h.favorite, |row| {
-                                                        row.child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(rgb(theme::WARN))
-                                                                .child("★"),
-                                                        )
-                                                    })
-                                                    .when(missing_id, |row| {
-                                                        row.child(theme::pill(
-                                                            "待重绑",
-                                                            theme::DANGER,
-                                                            theme::DANGER_BG,
-                                                        ))
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .font_family("Consolas")
-                                                    .text_xs()
-                                                    .text_color(rgb(theme::TEXT_MUTED))
-                                                    .child(h.label()),
-                                            )
-                                            .when(
-                                                !h.group.is_empty() || !h.tags.is_empty(),
-                                                |card| card.child(meta),
-                                            ),
-                                    )
-                                    .on_click(
-                                        cx.listener(move |ui, _, w, cx| ui.select_host(id, w, cx)),
-                                    ),
+                                    .w(px(48.))
+                                    .h(px(48.))
+                                    .rounded_xl()
+                                    .bg(rgba(theme::ACCENT_BG))
+                                    .border_1()
+                                    .border_color(rgba(theme::ACCENT_BORDER))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_family("Consolas")
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_lg()
+                                    .text_color(rgb(theme::ACCENT_TEXT))
+                                    .child(">_"),
                             )
-                        })
-                        .collect()
-                }),
-            )
-            .track_scroll(book.scroll.clone())
-            .flex_1(),
-        );
-        left.child(footer)
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_center()
+                                    .child(desc),
+                            )
+                            .child(
+                                div()
+                                    .pt_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(theme::chip("独立会话守护", theme::TEXT_MUTED))
+                                    .child(theme::chip("DPAPI 凭据保护", theme::TEXT_MUTED))
+                                    .child(theme::chip("同连接 SFTP", theme::TEXT_MUTED)),
+                            ),
+                    ),
+            );
+        }
+        stage.child(
+            div().flex_1().min_h_0().py_3().child(
+                uniform_list(
+                    "hosts",
+                    indexes.len(),
+                    cx.processor(move |ui, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .filter_map(|index| {
+                                let h = ui.book.rows.get(*indexes.get(index)?)?;
+                                let id = h.id;
+                                let selected = id == ui.book.selected;
+                                let missing_id = h.identity.is_some_and(|id| {
+                                    !ui.book.identities.iter().any(|i| i.id == id)
+                                });
+                                let auth_tag = ui.identity_name(h.identity).to_owned();
+                                let badge_text = theme::monogram(&h.name);
+                                let mut tags = div().flex().items_center().gap_1();
+                                if !h.group.is_empty() {
+                                    tags = tags
+                                        .child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+                                }
+                                if !h.tags.is_empty() {
+                                    tags =
+                                        tags.child(theme::chip(h.tags.clone(), theme::TEXT_MUTED));
+                                }
+                                Some(
+                                    div()
+                                        .id(("host", id as usize))
+                                        .debug_selector(|| format!("profile-{id}"))
+                                        .h(px(68.))
+                                        .px_5()
+                                        .pb(px(6.))
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .px_3()
+                                                .rounded_lg()
+                                                .border_1()
+                                                .border_color(if selected {
+                                                    rgba(theme::ACCENT_BORDER)
+                                                } else {
+                                                    rgb(theme::BORDER_SUBTLE).into()
+                                                })
+                                                .bg(rgb(if selected {
+                                                    theme::SELECTED
+                                                } else {
+                                                    theme::SURFACE
+                                                }))
+                                                .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_3()
+                                                .child(
+                                                    div()
+                                                        .w(px(34.))
+                                                        .h(px(34.))
+                                                        .rounded_lg()
+                                                        .flex_shrink_0()
+                                                        .bg(rgba(if selected {
+                                                            theme::ACCENT_BG
+                                                        } else {
+                                                            theme::INFO_BG
+                                                        }))
+                                                        .border_1()
+                                                        .border_color(if selected {
+                                                            rgba(theme::ACCENT_BORDER)
+                                                        } else {
+                                                            rgb(theme::BORDER_SUBTLE).into()
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .font_family("Consolas")
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_xs()
+                                                        .text_color(rgb(if selected {
+                                                            theme::ACCENT_TEXT
+                                                        } else {
+                                                            theme::INFO
+                                                        }))
+                                                        .child(badge_text),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .child(
+                                                                    div()
+                                                                        .truncate()
+                                                                        .text_sm()
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(rgb(
+                                                                            theme::TEXT,
+                                                                        ))
+                                                                        .child(h.name.clone()),
+                                                                )
+                                                                .when(h.favorite, |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(rgb(
+                                                                                theme::WARN,
+                                                                            ))
+                                                                            .child("★"),
+                                                                    )
+                                                                })
+                                                                .when(missing_id, |r| {
+                                                                    r.child(theme::pill(
+                                                                        "待重绑",
+                                                                        theme::DANGER,
+                                                                        theme::DANGER_BG,
+                                                                    ))
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .font_family("Consolas")
+                                                                .text_xs()
+                                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                                .child(format!(
+                                                                    "{}  ·  {auth_tag}",
+                                                                    h.label()
+                                                                )),
+                                                        ),
+                                                )
+                                                .when(
+                                                    !h.group.is_empty() || !h.tags.is_empty(),
+                                                    |row| row.child(tags),
+                                                ),
+                                        )
+                                        .on_click(cx.listener(move |ui, _, w, cx| {
+                                            ui.select_host(id, w, cx)
+                                        })),
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(book.scroll.clone())
+                .size_full(),
+            ),
+        )
     }
 }

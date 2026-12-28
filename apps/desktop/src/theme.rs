@@ -1,36 +1,36 @@
 use gpui::{App, Div, FontWeight, Hsla, ParentElement, Styled, div, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
-pub const CANVAS: u32 = protocol::BACKGROUND;
-pub const CHROME: u32 = 0x0d1623;
-pub const SIDEBAR: u32 = 0x0f1927;
-pub const SURFACE: u32 = 0x131f30;
-pub const ELEVATED: u32 = 0x18273b;
-pub const SELECTED: u32 = 0x1c354c;
-pub const BORDER: u32 = 0x24364d;
-pub const BORDER_SUBTLE: u32 = 0x1a283b;
+pub const CANVAS: u32 = 0x090c10;
+pub const CHROME: u32 = 0x0d1117;
+pub const SIDEBAR: u32 = 0x0b0f15;
+pub const SURFACE: u32 = 0x11161f;
+pub const ELEVATED: u32 = 0x18202c;
+pub const SELECTED: u32 = 0x132629;
+pub const BORDER: u32 = 0x263142;
+pub const BORDER_SUBTLE: u32 = 0x1a222f;
 
-pub const TEXT: u32 = 0xe6eef8;
-pub const TEXT_MUTED: u32 = 0x95abc4;
-pub const TEXT_DIM: u32 = 0x6b829c;
+pub const TEXT: u32 = 0xf0f4f8;
+pub const TEXT_MUTED: u32 = 0x8c9bad;
+pub const TEXT_DIM: u32 = 0x5d6c7e;
 
-pub const ACCENT: u32 = 0x2dd4bf;
-pub const ACCENT_TEXT: u32 = 0x5eead4;
-pub const ACCENT_BG: u32 = 0x2dd4bf1c;
-pub const ACCENT_BORDER: u32 = 0x2dd4bf48;
+pub const ACCENT: u32 = 0x10b981;
+pub const ACCENT_TEXT: u32 = 0x34d399;
+pub const ACCENT_BG: u32 = 0x10b9811c;
+pub const ACCENT_BORDER: u32 = 0x10b98152;
 
-pub const INFO: u32 = 0x7cc4fa;
-pub const INFO_BG: u32 = 0x60a5fa1c;
+pub const INFO: u32 = 0x60a5fa;
+pub const INFO_BG: u32 = 0x3b82f61c;
 
-pub const WARN: u32 = 0xfbbf24;
-pub const WARN_BG: u32 = 0xfbbf241c;
+pub const WARN: u32 = 0xf59e0b;
+pub const WARN_BG: u32 = 0xf59e0b1c;
 
 pub const DANGER: u32 = 0xf87171;
-pub const DANGER_BG: u32 = 0xf871711a;
-pub const DANGER_BORDER: u32 = 0xf871714d;
+pub const DANGER_BG: u32 = 0xef44441a;
+pub const DANGER_BORDER: u32 = 0xef44444d;
 
 pub const SELECTION: u32 = 0x38bdf855;
-pub const SEARCH_HIT: u32 = 0xfbbf2466;
+pub const SEARCH_HIT: u32 = 0xf59e0b66;
 
 fn hsla(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -62,21 +62,21 @@ pub fn apply(cx: &mut App) {
     c.accent_foreground = hsla(TEXT);
     c.primary = hsla(ACCENT);
     c.primary_hover = hsla(ACCENT_TEXT);
-    c.primary_active = hsla(0x14b8a6);
-    c.primary_foreground = hsla(0x06131c);
+    c.primary_active = hsla(0x059669);
+    c.primary_foreground = hsla(0x04130e);
     c.secondary = hsla(ELEVATED);
-    c.secondary_hover = hsla(0x21354f);
-    c.secondary_active = hsla(0x294160);
+    c.secondary_hover = hsla(0x202a3a);
+    c.secondary_active = hsla(0x283447);
     c.secondary_foreground = hsla(TEXT);
     c.danger = hsla(0xdc4c4c);
     c.danger_hover = hsla(0xef5b5b);
     c.danger_active = hsla(0xc23b3b);
     c.danger_foreground = hsla(0xfff5f5);
     c.caret = hsla(ACCENT_TEXT);
-    c.selection = hsla_a(0x2dd4bf40);
-    c.scrollbar = hsla_a(0x0b121d00);
-    c.scrollbar_thumb = hsla_a(0x4a648066);
-    c.scrollbar_thumb_hover = hsla_a(0x6485a899);
+    c.selection = hsla_a(0x10b98140);
+    c.scrollbar = hsla_a(0x090c1000);
+    c.scrollbar_thumb = hsla_a(0x4b5b7066);
+    c.scrollbar_thumb_hover = hsla_a(0x697d9699);
 }
 
 pub fn dot(color: u32) -> Div {
@@ -128,6 +128,26 @@ pub fn alert(message: &'static str) -> Div {
 
 pub fn divider() -> Div {
     div().h(px(1.)).w_full().bg(rgb(BORDER_SUBTLE))
+}
+
+pub fn section_label(label: &'static str) -> Div {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT_DIM))
+        .child(label)
+}
+
+pub fn monogram(name: &str) -> String {
+    let mut chars = name.trim().chars().filter(|c| !c.is_whitespace());
+    let first = chars.next().unwrap_or('S');
+    let second = chars.next();
+    match second {
+        Some(c) if first.is_ascii() && c.is_ascii() => {
+            format!("{}{}", first.to_ascii_uppercase(), c.to_ascii_uppercase())
+        }
+        _ => first.to_uppercase().collect(),
+    }
 }
 
 pub fn card_chrome(width: f32) -> Div {

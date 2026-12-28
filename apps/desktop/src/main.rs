@@ -378,182 +378,46 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
 impl Render for EasyCatty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(action) = self.closing {
-            return self.exit_panel(action, cx).into_any_element();
+            let panel = self.exit_panel(action, cx);
+            return self.shell(window, cx, panel).into_any_element();
         }
         if self.proposed.is_some() || self.queue_visible {
-            return self.transfer_panel(cx).into_any_element();
+            let panel = self.transfer_panel(cx);
+            return self.shell(window, cx, panel).into_any_element();
         }
         if let Some((id, text)) = &self.paste {
-            return self.paste_panel(*id, text, cx).into_any_element();
+            let panel = self.paste_panel(*id, text, cx);
+            return self.shell(window, cx, panel).into_any_element();
         }
         if matches!(self.page, Page::Terminal(_)) {
             return self.terminal(window, cx).into_any_element();
         }
-        let subtitle = match &self.page {
-            Page::Form => {
-                if self.book.is_saved() {
-                    "已保存主机"
-                } else {
-                    "快速连接"
+        let body = match &self.page {
+            Page::Form => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.host_hub(cx))
+                .child(self.inspector(cx)),
+            Page::Maintenance => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.workspace_page("备份、恢复与诊断", self.maintenance(cx))),
+            Page::Identities => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.workspace_page("身份与密钥", self.identity_panel(cx))),
+            Page::PinChange(old, new) => {
+                let mut card = theme::card_chrome(520.).child(self.pin_panel(old, new, cx));
+                if let Some(error) = self.error {
+                    card = card.child(theme::alert(error));
                 }
+                Self::centered(card)
             }
-            Page::Maintenance => "维护与恢复",
-            Page::Identities => "认证身份",
-            Page::PinChange(_, _) => "安全核实",
-            Page::Password(_) => "凭据验证",
-            Page::Waiting(_) | Page::Ending(_) => "处理中",
-            Page::Closed(_) => "会话结束",
-            Page::Terminal(_) => unreachable!(),
-        };
-        let mut panel = div()
-            .id("connection-form")
-            .w_full()
-            .max_w(px(560.))
-            .max_h(window.viewport_size().height - px(28. + tabs::HEIGHT))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_6()
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SURFACE))
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py(px(2.))
-                                    .rounded_md()
-                                    .bg(rgba(theme::ACCENT_BG))
-                                    .border_1()
-                                    .border_color(rgba(theme::ACCENT_BORDER))
-                                    .text_color(rgb(theme::ACCENT_TEXT))
-                                    .font_family("Consolas")
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_sm()
-                                    .child(">_"),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child("EasyCatty"),
-                            ),
-                    )
-                    .child(theme::pill(subtitle, theme::TEXT_MUTED, theme::INFO_BG)),
-            );
-        match &self.page {
-            Page::Form => {
-                let heading = self
-                    .book
-                    .selected_name()
-                    .map(|name| format!("编辑主机 · {name}"))
-                    .unwrap_or_else(|| "快速连接".to_owned());
-                panel = panel
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
-                                    .child(heading),
-                            )
-                            .when(self.book.is_favorite(), |row| {
-                                row.child(theme::pill("★ 已收藏", theme::WARN, theme::WARN_BG))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(field("主机地址", &self.host, 0).flex_1())
-                            .child(field("端口", &self.port, 1).w(px(92.))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap_3()
-                            .child(field("用户名", &self.user, 2).flex_1().min_w(px(150.)))
-                            .child(self.identity_button(cx)),
-                    )
-                    .child(field("可信主机指纹", &self.pin, 3))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_DIM))
-                            .child("请向管理员独立核实指纹，验证通过后才允许使用凭据。"),
-                    )
-                    .child(theme::divider())
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(field("主机名称", &self.book.name, 4).flex_1())
-                            .child(field("分组", &self.book.group, 5).flex_1())
-                            .child(field("标签", &self.book.tags, 6).flex_1()),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(self.host_actions(cx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("demo")
-                                            .small()
-                                            .ghost()
-                                            .label("离线演示")
-                                            .on_click(cx.listener(|ui, _, _, cx| {
-                                                ui.submit(Request::Demo, "正在打开离线演示…", cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("connect")
-                                            .debug_selector(|| {
-                                                format!("connect-{}", self.tabs.len())
-                                            })
-                                            .small()
-                                            .primary()
-                                            .label("核对指纹并连接")
-                                            .on_click(cx.listener(Self::connect)),
-                                    ),
-                            ),
-                    );
-            }
-            Page::Maintenance => panel = panel.child(self.maintenance(cx)),
-            Page::Identities => panel = panel.child(self.identity_panel(cx)),
-            Page::PinChange(old, new) => panel = panel.child(self.pin_panel(old, new, cx)),
             Page::Password(password) => {
-                panel = panel
+                let mut card = theme::card_chrome(480.)
                     .child(
                         div()
                             .flex()
@@ -612,11 +476,15 @@ impl Render for EasyCatty {
                                     .on_click(cx.listener(Self::login)),
                             ),
                     );
+                if let Some(error) = self.error {
+                    card = card.child(theme::alert(error));
+                }
+                Self::centered(card)
             }
-            Page::Waiting(label) | Page::Ending(label) => {
-                panel = panel.child(
+            Page::Waiting(label) | Page::Ending(label) => Self::centered(
+                theme::card_chrome(400.).child(
                     div()
-                        .py_6()
+                        .py_4()
                         .flex()
                         .items_center()
                         .gap_3()
@@ -624,13 +492,18 @@ impl Render for EasyCatty {
                         .text_color(rgb(theme::TEXT_MUTED))
                         .child(theme::dot(theme::ACCENT))
                         .child(*label),
-                )
-            }
-            Page::Closed(reason) => {
-                panel = panel
+                ),
+            ),
+            Page::Closed(reason) => Self::centered(
+                theme::card_chrome(440.)
                     .child(
                         div()
-                            .py_2()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("会话已结束"),
+                    )
+                    .child(
+                        div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child(*reason),
@@ -643,43 +516,199 @@ impl Render for EasyCatty {
                                 .label("关闭窗口")
                                 .on_click(|_, window, _| window.remove_window()),
                         ),
-                    )
-            }
+                    ),
+            ),
             Page::Terminal(_) => unreachable!(),
-        }
-        if let Some(error) = self.error {
-            panel = panel.child(theme::alert(error));
-        }
-        let center = div()
+        };
+        self.shell(window, cx, body).into_any_element()
+    }
+}
+
+impl EasyCatty {
+    fn shell(&self, window: &Window, cx: &mut Context<Self>, body: Div) -> Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme::CANVAS))
+            .text_color(rgb(theme::TEXT))
+            .child(self.tab_bar(window, cx))
+            .child(div().flex_1().min_h_0().child(body))
+    }
+
+    fn centered(card: Div) -> Div {
+        div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
+            .p_6()
             .bg(rgb(theme::CANVAS))
-            .text_color(rgb(theme::TEXT))
-            .when(matches!(self.page, Page::Form), |root| {
-                root.child(self.sidebar(cx))
-            })
+            .child(card)
+    }
+
+    fn workspace_page(&self, title: &'static str, content: Div) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(theme::CANVAS))
+            .flex()
+            .flex_col()
             .child(
                 div()
-                    .flex_1()
+                    .h(px(54.))
+                    .flex_shrink_0()
+                    .px_6()
+                    .bg(rgb(theme::CHROME))
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .p_4()
-                    .child(panel),
-            );
-        if matches!(self.page, Page::Form) && !self.tabs.is_empty() {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(self.tab_bar(window, cx))
-                .child(div().flex_1().min_h_0().child(center))
-                .into_any_element()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .id("workspace-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_6()
+                    .child(
+                        div()
+                            .max_w(px(680.))
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(content)
+                            .when_some(self.error, |col, e| col.child(theme::alert(e))),
+                    ),
+            )
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> Div {
+        let heading = self
+            .book
+            .selected_name()
+            .map(|name| format!("主机详情 · {name}"))
+            .unwrap_or_else(|| "快速连接".to_owned());
+        let badge = if self.book.is_saved() {
+            ("已保存", theme::ACCENT_TEXT, theme::ACCENT_BG)
         } else {
-            center.into_any_element()
-        }
+            ("新建", theme::INFO, theme::INFO_BG)
+        };
+        div()
+            .w(px(360.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(theme::SURFACE))
+            .border_l_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(54.))
+                    .flex_shrink_0()
+                    .px_4()
+                    .bg(rgb(theme::CHROME))
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child(heading),
+                    )
+                    .child(theme::pill(badge.0, badge.1, badge.2)),
+            )
+            .child(
+                div()
+                    .id("connection-form")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(theme::section_label("连接目标"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(field("主机地址", &self.host, 0).flex_1())
+                            .child(field("端口", &self.port, 1).w(px(80.))),
+                    )
+                    .child(field("用户名", &self.user, 2))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("认证身份"),
+                            )
+                            .child(self.identity_button(cx)),
+                    )
+                    .child(field("可信主机指纹", &self.pin, 3))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_DIM))
+                            .child("需独立核实指纹，验证通过后才允许使用凭据。"),
+                    )
+                    .child(theme::divider())
+                    .child(theme::section_label("主机归档"))
+                    .child(field("主机名称", &self.book.name, 4))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(field("分组", &self.book.group, 5).flex_1())
+                            .child(field("标签", &self.book.tags, 6).flex_1()),
+                    )
+                    .when_some(self.error, |col, e| col.child(theme::alert(e))),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .p_4()
+                    .bg(rgb(theme::CHROME))
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.host_actions(cx))
+                    .child(
+                        Button::new("connect")
+                            .debug_selector(|| format!("connect-{}", self.tabs.len()))
+                            .small()
+                            .primary()
+                            .w_full()
+                            .label("核对指纹并连接")
+                            .on_click(cx.listener(Self::connect)),
+                    ),
+            )
     }
 }
 
@@ -701,7 +730,11 @@ fn main() {
     let Some(pid) = std::env::args().nth(1).and_then(|s| s.parse::<u32>().ok()) else {
         // Double-clicking desktop.exe starts the host, which launches its own UI child.
         if let Ok(path) = std::env::current_exe() {
-            let _ = std::process::Command::new(path.with_file_name("session-host.exe")).spawn();
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new(path.with_file_name("session-host.exe"))
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
         }
         return;
     };
@@ -716,12 +749,13 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1060.), px(740.)), cx);
+        let bounds = Bounds::centered(None, size(px(1200.), px(760.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(850.), px(560.))),
+            window_min_size: Some(size(px(900.), px(580.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("EasyCatty".into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()

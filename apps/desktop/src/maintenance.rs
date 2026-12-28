@@ -38,30 +38,19 @@ impl EasyCatty {
     }
 
     pub fn maintenance(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .text_sm()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("备份、恢复与诊断"),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .font_family("Consolas")
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
-            );
+        let mut panel = div().flex().flex_col().gap_3().text_sm().child(
+            div()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(theme::CANVAS))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .font_family("Consolas")
+                .text_xs()
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
+        );
         if let Err(reason) = self.book.library() {
             panel = panel
                 .child(theme::alert(reason))

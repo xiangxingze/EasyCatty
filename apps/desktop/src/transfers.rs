@@ -209,6 +209,21 @@ impl EasyCatty {
                 .flex()
                 .flex_col()
                 .gap_2();
+            if self.jobs.is_empty() {
+                list = list.child(
+                    div()
+                        .py_6()
+                        .px_4()
+                        .rounded_lg()
+                        .bg(rgb(theme::CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_DIM))
+                        .text_center()
+                        .child("暂无传输任务。进入 SSH 会话并打开 SFTP 面板即可传输文件。"),
+                );
+            }
             for job in self.jobs.iter().rev() {
                 let id = job.id;
                 let direction = if job.plan.from == Side::Local {

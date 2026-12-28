@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 //! The host owns every session, not the GPUI window.
 mod files;
 mod ssh;

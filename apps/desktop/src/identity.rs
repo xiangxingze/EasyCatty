@@ -60,6 +60,7 @@ impl EasyCatty {
         };
         Button::new("manage-identities")
             .small()
+            .w_full()
             .label(label)
             .on_click(cx.listener(|ui, _, w, cx| {
                 ui.error = ui.book.refresh().err();
@@ -77,12 +78,7 @@ impl EasyCatty {
 
     pub fn identity_panel(&self, cx: &mut Context<Self>) -> Div {
         let b = &self.book;
-        let mut panel = div().flex().flex_col().gap_3().child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("身份管理"),
-        );
+        let mut panel = div().flex().flex_col().gap_3();
         if let Some(id) = b.removing {
             let mut affected = Vec::new();
             panel = panel.child(theme::alert(
