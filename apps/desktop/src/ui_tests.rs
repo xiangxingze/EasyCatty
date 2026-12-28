@@ -71,6 +71,9 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
                 spans: vec![],
                 cursor: Some((0, 0)),
                 demo: false,
+                offset: 0,
+                history: 0,
+                found: None,
             },
         ),
         cx,
@@ -266,6 +269,9 @@ fn demo_frame(id: u64) -> Update {
             spans: vec![],
             cursor: Some((0, 0)),
             demo: true,
+            offset: 0,
+            history: 0,
+            found: None,
         },
     )
 }
@@ -363,6 +369,9 @@ fn clipboard_never_sends_unconfirmed_or_retargeted_input(cx: &mut TestAppContext
                         size: Size::INITIAL,
                         cursor: None,
                         demo: true,
+                        offset: 0,
+                        history: 0,
+                        found: None,
                         lines: vec!["ab中e\u{301}Z".into(), "next".into()],
                         spans: vec![
                             vec![
@@ -431,4 +440,60 @@ fn clipboard_never_sends_unconfirmed_or_retargeted_input(cx: &mut TestAppContext
             assert!(rx.try_recv().is_err());
         })
     });
+}
+
+#[gpui::test]
+fn history_scroll_search_and_zoom_never_type_the_query(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    use protocol::View;
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(
+                Update::Layout(
+                    vec![protocol::Tab {
+                        id: 1,
+                        connection: None,
+                        online: true,
+                    }],
+                    Some(1),
+                ),
+                w,
+                cx,
+            );
+            ui.apply(demo_frame(1), w, cx);
+        })
+    });
+    cx.run_until_parked();
+    let Request::Key(1, Key::Resize(initial)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let origin = cx.update(|_, cx| view.read(cx).grid_origin);
+    cx.simulate_event(ScrollWheelEvent {
+        position: origin + point(px(5.), px(5.)),
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Request::View(1, View::Scroll(3)))
+    ));
+    cx.simulate_keystrokes("ctrl-shift-f t a b enter");
+    assert!(
+        matches!(rx.try_recv(),Ok(Request::View(1,View::Find{text,older:true})) if text=="tab")
+    );
+    assert!(rx.try_recv().is_err());
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.zoom(4., w, cx);
+            assert_eq!(ui.font_size, 20.);
+            ui.viewport(View::Clear, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(matches!(rx.try_recv(), Ok(Request::View(1, View::Clear))));
+    assert!(
+        matches!(rx.try_recv(),Ok(Request::Key(1,Key::Resize(after))) if after.rows<initial.rows && after.cols<initial.cols)
+    );
+    assert!(rx.try_recv().is_err());
 }

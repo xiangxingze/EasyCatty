@@ -1,11 +1,16 @@
 use alacritty_terminal::{
     Term,
     event::{Event, EventListener},
-    grid::Dimensions,
-    term::{Config, TermMode, cell::Flags, color::Colors},
-    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
+    grid::{Dimensions, Scroll},
+    index::{Column, Line, Point},
+    term::{
+        Config, TermMode,
+        cell::{Cell, Flags},
+        color::Colors,
+    },
+    vte::ansi::{ClearMode, Color, CursorShape, Handler, NamedColor, Processor, Rgb},
 };
-use protocol::{BACKGROUND, Direction, Input, Screen, Size, Span, Style};
+use protocol::{BACKGROUND, Direction, Input, Screen, Size, Span, Style, View};
 use tokio::sync::mpsc;
 
 fn color(color: Color, overrides: &Colors) -> u32 {
@@ -64,6 +69,22 @@ pub struct Terminal {
     size: Size,
     dirty: bool,
     demo: bool,
+    hit: Option<i32>,
+    found: Option<bool>,
+}
+
+fn visible(line: &mut String, cell: &Cell) {
+    if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+        line.push(' ');
+        if cell.flags.contains(Flags::WIDE_CHAR) {
+            line.push(' ')
+        }
+    } else {
+        line.push(cell.c);
+        if let Some(extra) = cell.zerowidth() {
+            line.extend(extra.iter().copied().take(8));
+        }
+    }
 }
 
 impl Terminal {
@@ -75,6 +96,8 @@ impl Terminal {
             size,
             dirty: true,
             demo,
+            hit: None,
+            found: None,
         }
     }
 
@@ -87,6 +110,56 @@ impl Terminal {
         self.size = size.bounded();
         self.term.resize(GridSize(self.size));
         self.dirty = true;
+    }
+
+    pub fn follow(&mut self) {
+        if self.term.grid().display_offset() != 0 {
+            self.view(View::Bottom);
+        }
+    }
+
+    pub fn view(&mut self, action: View) {
+        self.dirty = true;
+        self.found = None;
+        match action {
+            View::Find { text, older } if !text.trim().is_empty() && text.len() <= 256 => {
+                let grid = self.term.grid();
+                let start = grid.topmost_line().0;
+                let end = grid.bottommost_line().0;
+                let origin = self.hit.unwrap_or(if older { end + 1 } else { start - 1 });
+                let count = end - start + 1;
+                let mut line = String::new();
+                self.hit = (1..=count)
+                    .map(|i| {
+                        start + (origin - start + if older { -i } else { i }).rem_euclid(count)
+                    })
+                    .find(|&y| {
+                        line.clear();
+                        for cell in &grid[Line(y)][..] {
+                            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                                visible(&mut line, cell);
+                            }
+                        }
+                        line.trim_end_matches(' ').contains(&text)
+                    });
+                self.found = Some(self.hit.is_some());
+                if let Some(y) = self.hit {
+                    self.term.scroll_to_point(Point::new(Line(y), Column(0)));
+                }
+                return;
+            }
+            View::Find { .. } => self.found = Some(false),
+            View::Scroll(lines) => self.term.scroll_display(Scroll::Delta(lines.into())),
+            View::Bottom => self.term.scroll_display(Scroll::Bottom),
+            View::Clear => {
+                self.term.scroll_display(Scroll::Bottom);
+                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                    self.term.clear_screen(ClearMode::All);
+                    self.term.goto(0, 0);
+                }
+            }
+        }
+        self.hit = None;
     }
 
     pub fn arrow(&self, dir: Direction) -> String {
@@ -118,7 +191,10 @@ impl Terminal {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
-            let row = cell.point.line.0 as usize;
+            let row = (cell.point.line.0 + view.display_offset as i32) as usize;
+            if row >= lines.len() {
+                continue;
+            }
             let col = cell.point.column.0 as u16;
             let line = &mut lines[row];
             let start = line.len() as u16;
@@ -127,17 +203,7 @@ impl Terminal {
             } else {
                 1
             };
-            if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
-                line.push(' ');
-                if cells == 2 {
-                    line.push(' ');
-                }
-            } else {
-                line.push(cell.c);
-                if let Some(extra) = cell.zerowidth() {
-                    line.extend(extra.iter().copied().take(8));
-                }
-            }
+            visible(line, &cell);
             let end = line.len() as u16;
             let mut fg = color(cell.fg, view.colors);
             let mut bg = color(cell.bg, view.colors);
@@ -180,14 +246,19 @@ impl Terminal {
             row.retain(|s| s.start != s.end || s.style.bg != BACKGROUND || s.style.underline);
         }
         let pos = view.cursor.point;
-        let cursor = (view.cursor.shape != CursorShape::Hidden)
-            .then_some((pos.column.0 as u16, pos.line.0 as u16));
+        let y = pos.line.0 + view.display_offset as i32;
+        let cursor = (view.cursor.shape != CursorShape::Hidden
+            && (0..i32::from(self.size.rows)).contains(&y))
+        .then_some((pos.column.0 as u16, y as u16));
         Some(Screen {
             lines,
             spans,
             cursor,
             size: self.size,
             demo: self.demo,
+            offset: view.display_offset as u32,
+            history: self.term.grid().history_size() as u32,
+            found: self.found,
         })
     }
 }
@@ -249,6 +320,53 @@ mod tests {
         let frame = t.snapshot(true).unwrap();
         assert_eq!(frame.lines[0], "shell");
         assert!(frame.cursor.is_some());
+    }
+
+    #[test]
+    fn local_history_search_wrap_clear_and_live_cursor() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut t = Terminal::new(false, tx);
+        t.resize(Size { cols: 24, rows: 4 });
+        t.feed(
+            "开头 标记\r\n\x1b[8mprivate\x1b[0m\r\n行3\r\n行4\r\n行5\r\n末尾 标记\r\n行7"
+                .as_bytes(),
+        );
+        t.view(View::Scroll(300));
+        let f = t.snapshot(false).unwrap();
+        assert_eq!((f.offset, f.history), (3, 3));
+        assert!(f.cursor.is_none());
+        assert_eq!(f.lines[0], "开头 标记");
+        t.view(View::Find {
+            text: "private".into(),
+            older: true,
+        });
+        assert_eq!(t.snapshot(false).unwrap().found, Some(false));
+        for (older, expected) in [
+            (true, "末尾 标记"),
+            (true, "开头 标记"),
+            (false, "末尾 标记"),
+        ] {
+            t.view(View::Find {
+                text: "标记".into(),
+                older,
+            });
+            let f = t.snapshot(false).unwrap();
+            assert_eq!(f.found, Some(true));
+            assert!(f.lines.iter().any(|line| line == expected));
+        }
+        t.follow();
+        let f = t.snapshot(true).unwrap();
+        assert_eq!(f.offset, 0);
+        assert_eq!(f.cursor, Some((3, 3)));
+        t.view(View::Clear);
+        let f = t.snapshot(false).unwrap();
+        assert!(f.lines.iter().all(String::is_empty));
+        assert_eq!(f.cursor, Some((0, 0)));
+        assert!(f.history >= 7);
+        t.feed(b"\x1b[?1049h\x1b[Hvim");
+        t.view(View::Clear);
+        assert_eq!(t.snapshot(false).unwrap().lines[0], "vim");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

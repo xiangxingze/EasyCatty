@@ -105,12 +105,15 @@ async fn main() {
     if let Ok(pid) = arg.parse::<u32>() {
         return peer(pid).await;
     }
-    timeout(Duration::from_secs(65), run(arg == "--gui"))
-        .await
-        .expect("workspace timeout");
+    timeout(
+        Duration::from_secs(65),
+        run(arg == "--gui" || arg == "--paste", arg == "--paste"),
+    )
+    .await
+    .expect("workspace timeout");
 }
 
-async fn run(gui: bool) {
+async fn run(gui: bool, paste: bool) {
     let me = env::current_exe().unwrap();
     let tmp = tempfile::tempdir_in(me.parent().unwrap()).unwrap();
     let dir = tmp.path();
@@ -193,6 +196,9 @@ async fn run(gui: bool) {
             .expect("transport not released")
             .unwrap();
         let mut expected: Vec<_> = (0..5).map(|n| format!("tab-{id:02}-{n}")).collect();
+        if paste && id == COUNT {
+            expected.push("single-line".into());
+        }
         if !gui && id != 4 {
             expected.push(if id == 7 {
                 "disconnect".to_string()

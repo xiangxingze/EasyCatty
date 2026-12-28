@@ -84,6 +84,9 @@ impl Workspace {
         }
         // A late event after a close/switch must never fall through to a sibling.
         if let Some(s) = self.current().filter(|s| s.tab.id == id && s.tab.online) {
+            if !matches!(key, Input::Resize(_)) {
+                s.screen.lock().await.follow();
+            }
             let _ = s.input.send(key).await;
         }
         Ok(())
@@ -145,6 +148,11 @@ impl Workspace {
                 match request {
                     Request::End => return Ok(()),
                     Request::Key(id, key) => self.input(id, key).await?,
+                    Request::View(id, action) => {
+                        if let Some(s) = self.current().filter(|s| s.tab.id == id) {
+                            s.screen.lock().await.view(action);
+                        }
+                    }
                     Request::New => {
                         pending = None;
                         self.active = None;

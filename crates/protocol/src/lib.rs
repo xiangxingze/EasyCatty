@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 pub const BACKGROUND: u32 = 0x0b121d;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -99,7 +99,17 @@ pub enum Request {
     Authenticate(Credential),
     Cancel,
     Key(SessionId, Input),
+    View(SessionId, View),
     End,
+}
+
+// Local viewport operations are never sent to an SSH channel.
+#[derive(Serialize, Deserialize)]
+pub enum View {
+    Scroll(i16),
+    Bottom,
+    Find { text: String, older: bool },
+    Clear,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -168,6 +178,9 @@ pub struct Screen {
     pub lines: Vec<String>,
     pub spans: Vec<Vec<Span>>,
     pub demo: bool,
+    pub offset: u32,
+    pub history: u32,
+    pub found: Option<bool>,
 }
 
 pub async fn send<W: AsyncWrite + Unpin, T: Serialize>(out: &mut W, value: &T) -> io::Result<()> {

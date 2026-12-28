@@ -2,10 +2,9 @@ use super::*;
 use protocol::{BACKGROUND, Direction, Input as Key, Style};
 use std::ops::Range;
 
-gpui::actions!(terminal, [SendTab]);
+gpui::actions!(terminal, [SendTab, FocusSearch]);
 
-const CELL: f32 = 9.;
-const LINE: f32 = 21.;
+const BAR: f32 = 44.;
 const HEADER: f32 = 56.;
 const PAD: f32 = 16.;
 
@@ -38,11 +37,108 @@ fn special_key(key: &Keystroke) -> Option<Key> {
 }
 
 impl EasyCatty {
+    fn cell(&self) -> f32 {
+        self.font_size * 9. / 16.
+    }
+    fn line(&self) -> f32 {
+        self.font_size + 5.
+    }
+    pub fn zoom(&mut self, delta: f32, w: &mut Window, cx: &mut Context<Self>) {
+        self.font_size = (self.font_size + delta).clamp(10., 30.);
+        self.selection = None;
+        self.focus.focus(w);
+        cx.notify();
+    }
+    pub fn viewport(&mut self, action: protocol::View, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        self.selection = None;
+        if self.requests.try_send(Request::View(id, action)).is_err() {
+            self.error = Some("视图未更新，请重试。");
+        }
+        cx.notify();
+    }
+    pub fn find_text(&mut self, older: bool, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value().to_string();
+        if !matches!(self.page, Page::Terminal(_)) || self.paste.is_some() || self.closing.is_some()
+        {
+            return;
+        }
+        if text.trim().is_empty() || text.len() > 256 {
+            self.error = Some("请输入 1–256 字节的查找文本。");
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.highlight = text.clone();
+        self.viewport(protocol::View::Find { text, older }, cx);
+    }
+    fn history_bar(&self, frame: &Screen, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .h(px(BAR))
+            .items_center()
+            .gap_2()
+            .px_4()
+            .bg(rgb(0x101d2c))
+            .text_sm()
+            .child(div().w(px(180.)).child(Input::new(&self.search)))
+            .child(
+                Button::new("find-up")
+                    .label("上一个")
+                    .on_click(cx.listener(|ui, _, _, cx| ui.find_text(true, cx))),
+            )
+            .child(
+                Button::new("find-down")
+                    .label("下一个")
+                    .on_click(cx.listener(|ui, _, _, cx| ui.find_text(false, cx))),
+            )
+            .when(
+                frame.found == Some(false) && !self.highlight.is_empty(),
+                |bar| bar.child("未找到"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(0x99adc3))
+                    .child(format!("回看 {} / {} 行", frame.offset, frame.history)),
+            )
+            .child(
+                Button::new("tail")
+                    .label("回到底部")
+                    .on_click(cx.listener(|ui, _, w, cx| {
+                        ui.viewport(protocol::View::Bottom, cx);
+                        ui.focus.focus(w)
+                    })),
+            )
+            .child(
+                Button::new("minus")
+                    .label("−")
+                    .on_click(cx.listener(|ui, _, w, cx| ui.zoom(-1., w, cx))),
+            )
+            .child(format!("{}", self.font_size))
+            .child(
+                Button::new("plus")
+                    .label("＋")
+                    .on_click(cx.listener(|ui, _, w, cx| ui.zoom(1., w, cx))),
+            )
+            .child(
+                Button::new("clear-screen")
+                    .label("清屏")
+                    .on_click(cx.listener(|ui, _, w, cx| {
+                        ui.viewport(protocol::View::Clear, cx);
+                        ui.focus.focus(w)
+                    })),
+            )
+    }
+
     pub fn grid_cell(&self, pos: Point<Pixels>, size: protocol::Size) -> (usize, u16) {
         let delta = pos - self.grid_origin;
         (
-            ((f32::from(delta.y) / LINE) as usize).min(size.rows.saturating_sub(1) as usize),
-            ((f32::from(delta.x) / CELL) as u16).min(size.cols.saturating_sub(1)),
+            ((f32::from(delta.y) / self.line()) as usize).min(size.rows.saturating_sub(1) as usize),
+            ((f32::from(delta.x) / self.cell()) as u16).min(size.cols.saturating_sub(1)),
         )
     }
 
@@ -72,8 +168,8 @@ impl EasyCatty {
         };
         bounds.origin
             + point(
-                px(f32::from(cursor.0) * CELL),
-                px(f32::from(cursor.1) * LINE),
+                px(f32::from(cursor.0) * self.cell()),
+                px(f32::from(cursor.1) * self.line()),
             )
     }
 
@@ -84,31 +180,76 @@ impl EasyCatty {
         let frame = self.selection.as_ref().map_or(frame, |s| &s.frame);
         for (i, (line, spans)) in frame.lines.iter().zip(&frame.spans).enumerate() {
             for span in spans {
-                let origin = bounds.origin + point(px(span.col as f32 * CELL), px(i as f32 * LINE));
-                let width = px(span.cells as f32 * CELL);
+                let origin = bounds.origin
+                    + point(
+                        px(span.col as f32 * self.cell()),
+                        px(i as f32 * self.line()),
+                    );
+                let width = px(span.cells as f32 * self.cell());
                 if span.style.bg != BACKGROUND {
                     window.paint_quad(fill(
-                        Bounds::new(origin, size(width, px(LINE))),
+                        Bounds::new(origin, size(width, px(self.line()))),
                         rgb(span.style.bg),
                     ));
                 }
                 if span.style.underline {
                     window.paint_quad(fill(
-                        Bounds::new(origin + point(px(0.), px(LINE - 2.)), size(width, px(1.))),
+                        Bounds::new(
+                            origin + point(px(0.), px(self.line() - 2.)),
+                            size(width, px(1.)),
+                        ),
                         rgb(span.style.fg),
                     ));
                 }
                 if let Some(text) = line.get(span.start as usize..span.end as usize) {
-                    draw(text, origin, span.style, window, cx);
+                    self.draw(text, origin, span.style, window, cx);
+                }
+            }
+            if !self.highlight.is_empty() {
+                for (a, m) in line.match_indices(&self.highlight) {
+                    let end = a + m.len();
+                    let mut cells = spans
+                        .iter()
+                        .filter(|s| (s.end as usize) > a && (s.start as usize) < end);
+                    if let Some(left) = cells.next() {
+                        let right = cells.next_back().unwrap_or(left);
+                        let x = left.col
+                            + if line[left.start as usize..left.end as usize].is_ascii() {
+                                a as u16 - left.start
+                            } else {
+                                0
+                            };
+                        let stop = right.col
+                            + if line[right.start as usize..right.end as usize].is_ascii() {
+                                end as u16 - right.start
+                            } else {
+                                right.cells
+                            };
+                        let origin = bounds.origin
+                            + point(px(x as f32 * self.cell()), px(i as f32 * self.line()));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                origin,
+                                size(px((stop - x) as f32 * self.cell()), px(self.line())),
+                            ),
+                            rgba(0xffbf4080),
+                        ));
+                    }
                 }
             }
             if let Some((_, cols)) = self.selection.as_ref().and_then(|sel| sel.row(i))
                 && !cols.is_empty()
             {
-                let origin =
-                    bounds.origin + point(px(cols.start as f32 * CELL), px(i as f32 * LINE));
+                let origin = bounds.origin
+                    + point(
+                        px(cols.start as f32 * self.cell()),
+                        px(i as f32 * self.line()),
+                    );
                 window.paint_quad(fill(
-                    Bounds::new(origin, size(px(cols.len() as f32 * CELL), px(LINE))),
+                    Bounds::new(
+                        origin,
+                        size(px(cols.len() as f32 * self.cell()), px(self.line())),
+                    ),
                     rgba(0x64b5f680),
                 ));
             }
@@ -118,10 +259,13 @@ impl EasyCatty {
         }
         let p = self.point(bounds);
         if frame.cursor.is_some() {
-            window.paint_quad(fill(Bounds::new(p, size(px(2.), px(LINE))), rgb(0x5ee6be)));
+            window.paint_quad(fill(
+                Bounds::new(p, size(px(2.), px(self.line()))),
+                rgb(0x5ee6be),
+            ));
         }
         if !self.composition.is_empty() {
-            draw(
+            self.draw(
                 &self.composition,
                 p,
                 Style {
@@ -142,8 +286,9 @@ impl EasyCatty {
         };
         let viewport = window.viewport_size();
         let size = protocol::Size {
-            cols: ((f32::from(viewport.width) - 2. * PAD) / CELL) as u16,
-            rows: ((f32::from(viewport.height) - HEADER - tabs::HEIGHT - 2. * PAD) / LINE) as u16,
+            cols: ((f32::from(viewport.width) - 2. * PAD) / self.cell()) as u16,
+            rows: ((f32::from(viewport.height) - BAR - HEADER - tabs::HEIGHT - 2. * PAD)
+                / self.line()) as u16,
         }
         .bounded();
         if let Some(id) = self.live_id()
@@ -184,35 +329,6 @@ impl EasyCatty {
             .flex_col()
             .bg(rgb(BACKGROUND))
             .text_color(rgb(0xdce6f1))
-            .track_focus(&self.focus)
-            .key_context("EasyCattyTerminal")
-            .on_action(cx.listener(|ui, _: &clipboard::CopySelection, _, cx| {
-                ui.copy(cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|ui, _: &clipboard::PasteText, _, cx| {
-                if ui.live_id().is_some()
-                    && ui.composition.is_empty()
-                    && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                {
-                    ui.paste_text(text, cx);
-                }
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
-                if ui.composition.is_empty() {
-                    ui.input(Key::Text("\t".into()), cx);
-                }
-                cx.stop_propagation();
-            }))
-            .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
-                if ui.composition.is_empty() {
-                    if let Some(key) = special_key(&event.keystroke) {
-                        cx.stop_propagation();
-                        ui.input(key, cx);
-                    }
-                }
-            }))
             .child(self.tab_bar(window, cx))
             .child(
                 div()
@@ -271,6 +387,52 @@ impl EasyCatty {
                     .flex_1()
                     .p(px(PAD))
                     .overflow_hidden()
+                    .track_focus(&self.focus)
+                    .key_context("EasyCattyTerminal")
+                    .on_action(cx.listener(|ui, _: &clipboard::CopySelection, _, cx| {
+                        ui.copy(cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_action(cx.listener(|ui, _: &clipboard::PasteText, _, cx| {
+                        if ui.live_id().is_some()
+                            && ui.composition.is_empty()
+                            && let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            ui.paste_text(text, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
+                        if ui.composition.is_empty() {
+                            ui.input(Key::Text("\t".into()), cx);
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
+                        if ui.composition.is_empty() {
+                            if let Some(key) = special_key(&event.keystroke) {
+                                cx.stop_propagation();
+                                ui.input(key, cx);
+                            }
+                        }
+                    }))
+                    .on_action(cx.listener(|ui, _: &FocusSearch, w, cx| {
+                        ui.search.update(cx, |f, cx| f.focus(w, cx));
+                        cx.stop_propagation();
+                    }))
+                    .on_scroll_wheel(cx.listener(|ui, ev: &ScrollWheelEvent, _, cx| {
+                        let y = f32::from(ev.delta.pixel_delta(px(ui.line())).y) / ui.line();
+                        if y != 0.0 {
+                            ui.viewport(
+                                protocol::View::Scroll(
+                                    (y.abs().round().max(1.) * y.signum()) as i16,
+                                ),
+                                cx,
+                            );
+                        }
+                    }))
+                    .debug_selector(|| "terminal-viewport".into())
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -314,33 +476,43 @@ impl EasyCatty {
                         .size_full(),
                     ),
             )
+            .child(self.history_bar(frame, cx))
     }
 }
 
-fn draw(text: &str, origin: Point<Pixels>, style: Style, window: &mut Window, cx: &mut App) {
-    let text = text.trim_end_matches(' ');
-    if text.is_empty() {
-        return;
+impl EasyCatty {
+    fn draw(
+        &self,
+        text: &str,
+        origin: Point<Pixels>,
+        style: Style,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text = text.trim_end_matches(' ');
+        if text.is_empty() {
+            return;
+        }
+        let mut face = font("Consolas");
+        if style.bold {
+            face.weight = FontWeight::BOLD;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: face,
+            color: rgb(style.fg).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(
+            text.to_owned().into(),
+            px(self.font_size),
+            &[run],
+            text.is_ascii().then_some(px(self.cell())),
+        );
+        let _ = shaped.paint(origin, px(self.line()), window, cx);
     }
-    let mut face = font("Consolas");
-    if style.bold {
-        face.weight = FontWeight::BOLD;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font: face,
-        color: rgb(style.fg).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = window.text_system().shape_line(
-        text.to_owned().into(),
-        px(16.),
-        &[run],
-        text.is_ascii().then_some(px(CELL)),
-    );
-    let _ = shaped.paint(origin, px(LINE), window, cx);
 }
 
 // Only committed text enters SSH. The IME has access to the local preedit, not the remote grid.
@@ -406,7 +578,10 @@ impl EntityInputHandler for EasyCatty {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(Bounds::new(self.point(bounds), size(px(CELL), px(LINE))))
+        Some(Bounds::new(
+            self.point(bounds),
+            size(px(self.cell()), px(self.line())),
+        ))
     }
     fn character_index_for_point(
         &mut self,

@@ -182,6 +182,7 @@ impl EasyCatty {
                     .child(
                         div()
                             .id("preview")
+                            .debug_selector(|| "paste-preview".into())
                             .max_h(px(280.))
                             .overflow_scroll()
                             .p_3()

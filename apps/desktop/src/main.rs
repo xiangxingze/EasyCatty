@@ -2,12 +2,12 @@
 
 mod clipboard;
 mod hosts;
-mod library;
+pub(crate) mod library;
 mod tabs;
 mod terminal;
 #[cfg(test)]
 mod ui_tests;
-mod vault;
+pub(crate) mod vault;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -55,7 +55,7 @@ enum Page {
     Closed(&'static str),
 }
 
-struct EasyCatty {
+pub(crate) struct EasyCatty {
     page: Page,
     tabs: Vec<Tab>,
     active: Option<SessionId>,
@@ -74,11 +74,14 @@ struct EasyCatty {
     selection: Option<clipboard::Selection>,
     paste: Option<(SessionId, String)>,
     grid_origin: Point<Pixels>,
+    font_size: f32,
+    search: Entity<InputState>,
+    highlight: String,
     last_size: Option<protocol::Size>,
 }
 
 impl EasyCatty {
-    fn new(pid: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(pid: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = mpsc::channel(128);
         let (updates, events) = async_channel::bounded(3);
         std::thread::spawn(move || {
@@ -115,6 +118,23 @@ impl EasyCatty {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("查找输出")
+                .validate(|s, _| s.len() <= 256 && !s.chars().any(char::is_control))
+        });
+        cx.subscribe(
+            &search,
+            |ui, _, ev: &gpui_component::input::InputEvent, cx| match ev {
+                gpui_component::input::InputEvent::PressEnter { .. } => ui.find_text(true, cx),
+                gpui_component::input::InputEvent::Change => {
+                    ui.highlight.clear();
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
+        .detach();
         Self {
             page: Page::Waiting("正在连接本机会话进程…"),
             tabs: vec![],
@@ -134,6 +154,9 @@ impl EasyCatty {
             selection: None,
             paste: None,
             grid_origin: Point::default(),
+            font_size: 16.,
+            search,
+            highlight: String::new(),
             last_size: None,
         }
     }
@@ -164,6 +187,8 @@ impl EasyCatty {
             Update::Layout(tabs, active) => {
                 self.selection = None;
                 self.paste = None;
+                self.highlight.clear();
+                self.search.update(cx, |f, cx| f.set_value("", window, cx));
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
@@ -463,12 +488,13 @@ impl Render for EasyCatty {
     }
 }
 
-fn init(cx: &mut App) {
+pub(crate) fn init(cx: &mut App) {
     gpui_component::init(cx);
     // Terminal Tab must take precedence over the form's focus navigation.
     let ctx = Some("EasyCattyTerminal");
     cx.bind_keys([
         KeyBinding::new("tab", terminal::SendTab, ctx),
+        KeyBinding::new("ctrl-shift-f", terminal::FocusSearch, ctx),
         KeyBinding::new("ctrl-shift-c", clipboard::CopySelection, ctx),
         KeyBinding::new("ctrl-v", clipboard::PasteText, ctx),
         KeyBinding::new("ctrl-shift-v", clipboard::PasteText, ctx),
