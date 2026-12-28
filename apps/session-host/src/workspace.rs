@@ -11,6 +11,7 @@ use tokio::{
 struct Session {
     tab: Tab,
     screen: SharedTerminal,
+    transport: Option<ssh::Transport>,
     input: mpsc::Sender<Input>,
     worker: JoinHandle<()>,
 }
@@ -66,6 +67,7 @@ impl Workspace {
         let (tx, rx) = mpsc::channel(128);
         let screen = Arc::new(Mutex::new(Terminal::new(connected.is_none(), tx.clone())));
         let backend = screen.clone();
+        let transport = connected.as_ref().map(|(_, ssh)| ssh.transport());
         let (connection, worker) = match connected {
             Some((connection, ssh)) => (
                 Some(connection),
@@ -82,6 +84,7 @@ impl Workspace {
                 online: true,
             },
             screen,
+            transport,
             input: tx,
             worker,
         });
@@ -132,6 +135,7 @@ impl Workspace {
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             // An unauthenticated connection belongs only to this UI attachment.
             let mut pending = None;
+            let mut folders = tokio::task::JoinSet::<Update>::new();
             let mut layout = true;
             loop {
                 if layout {
@@ -166,6 +170,11 @@ impl Workspace {
                         }
                         continue;
                     }
+                    Some(result)=folders.join_next(),if !folders.is_empty()=>{
+                        let update=result.map_err(io::Error::other)?;
+                        protocol::send(&mut writer,&update).await?;
+                        continue;
+                    }
                     cmd=rx.recv()=>cmd.ok_or(io::ErrorKind::BrokenPipe)?,
                 };
                 match request {
@@ -174,6 +183,34 @@ impl Workspace {
                     Request::View(id, action) => {
                         if let Some(s) = self.current().filter(|s| s.tab.id == id) {
                             s.screen.lock().await.view(action);
+                        }
+                    }
+                    Request::Browse(id, req) => {
+                        let ticket = req.ticket;
+                        let side = req.side;
+                        let link = self
+                            .current()
+                            .filter(|s| s.tab.id == id && s.tab.online)
+                            .and_then(|s| s.transport.clone());
+                        if let Some(link) = link
+                            && folders.len() < 8
+                        {
+                            folders.spawn(async move {
+                                Update::Folder(
+                                    id,
+                                    ticket,
+                                    side,
+                                    crate::files::browse(link, req).await,
+                                )
+                            });
+                        } else {
+                            let e = if folders.len() >= 8 {
+                                protocol::files::Problem::Io
+                            } else {
+                                protocol::files::Problem::Disconnected
+                            };
+                            protocol::send(&mut writer, &Update::Folder(id, ticket, side, Err(e)))
+                                .await?;
                         }
                     }
                     Request::New => {

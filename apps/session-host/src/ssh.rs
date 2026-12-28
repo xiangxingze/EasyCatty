@@ -26,7 +26,7 @@ impl client::Handler for ServerPin {
 }
 
 pub struct Session {
-    _connection: client::Handle<ServerPin>,
+    connection: Arc<client::Handle<ServerPin>>,
     channel: Channel<client::Msg>,
 }
 
@@ -124,7 +124,7 @@ impl Verified {
                 .await
                 .map_err(|_| Failure::Shell)?;
             Ok(Session {
-                _connection: self.connection,
+                connection: Arc::new(self.connection),
                 channel,
             })
         })
@@ -156,7 +156,35 @@ fn unlock(path: String, passphrase: String) -> Result<PrivateKey, Failure> {
     key.decrypt(passphrase).map_err(|_| Failure::KeyFile)
 }
 
+#[derive(Clone)]
+pub struct Transport(std::sync::Weak<client::Handle<ServerPin>>);
+
+impl Transport {
+    pub async fn sftp(&self) -> Result<russh_sftp::client::SftpSession, protocol::files::Problem> {
+        use protocol::files::Problem;
+        let link = self.0.upgrade().ok_or(Problem::Disconnected)?;
+        let mut channel = link
+            .channel_open_session()
+            .await
+            .map_err(|_| Problem::Disconnected)?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|_| Problem::Unavailable)?;
+        expect_success(&mut channel)
+            .await
+            .map_err(|_| Problem::Unavailable)?;
+        russh_sftp::client::SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|_| Problem::Unavailable)
+    }
+}
+
 impl Session {
+    pub fn transport(&self) -> Transport {
+        Transport(Arc::downgrade(&self.connection))
+    }
+
     pub async fn run(
         mut self,
         screen: SharedTerminal,

@@ -285,9 +285,14 @@ impl EasyCatty {
             unreachable!()
         };
         let viewport = window.viewport_size();
+        let panel = if self.files.is_some() {
+            files::HEIGHT
+        } else {
+            0.
+        };
         let size = protocol::Size {
             cols: ((f32::from(viewport.width) - 2. * PAD) / self.cell()) as u16,
-            rows: ((f32::from(viewport.height) - BAR - HEADER - tabs::HEIGHT - 2. * PAD)
+            rows: ((f32::from(viewport.height) - panel - BAR - HEADER - tabs::HEIGHT - 2. * PAD)
                 / self.line()) as u16,
         }
         .bounded();
@@ -355,6 +360,17 @@ impl EasyCatty {
                     })
                     .when_some(self.error, |bar, e| {
                         bar.child(div().text_sm().text_color(rgb(0xffa398)).child(e))
+                    })
+                    .when(online && !frame.demo, |bar| {
+                        bar.child(
+                            Button::new("sftp")
+                                .label(if self.files.is_some() {
+                                    "收起文件"
+                                } else {
+                                    "SFTP"
+                                })
+                                .on_click(cx.listener(|ui, _, w, cx| ui.toggle_files(w, cx))),
+                        )
                     })
                     .when(!online && !frame.demo, |bar| {
                         bar.child(Button::new("reconnect").label("重新核对并连接").on_click(
@@ -477,6 +493,7 @@ impl EasyCatty {
                     ),
             )
             .child(self.history_bar(frame, cx))
+            .when(self.files.is_some(), |root| root.child(self.file_panel(cx)))
     }
 }
 

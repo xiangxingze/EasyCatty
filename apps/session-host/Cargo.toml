@@ -9,6 +9,7 @@ windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Syste
 protocol.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
+russh-sftp = "=4.0.0"
 alacritty_terminal = "=0.26.0"
 russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "key-encryption"] }
 

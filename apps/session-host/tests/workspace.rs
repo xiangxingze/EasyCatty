@@ -1,4 +1,6 @@
 //! Ten isolated SSH transports. The server only echoes fixed markers, never executes input.
+#[path = "loopback/sftp.rs"]
+mod sftp;
 use protocol::{Connection, Credential, Input, Request, Target, Update, pipe, receive, send};
 use russh::{
     Channel, ChannelId, Pty,
@@ -24,6 +26,9 @@ struct Echo {
     id: u64,
     secret: String,
     received: Arc<Mutex<Vec<String>>>,
+    root: std::path::PathBuf,
+    shell: Option<ChannelId>,
+    channels: std::collections::HashMap<ChannelId, Channel<server::Msg>>,
 }
 impl server::Handler for Echo {
     type Error = russh::Error;
@@ -42,11 +47,33 @@ impl server::Handler for Echo {
     }
     async fn channel_open_session(
         &mut self,
-        _: Channel<server::Msg>,
+        channel: Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name != "sftp" {
+            return s.channel_failure(id);
+        }
+        let channel = self.channels.remove(&id).unwrap();
+        s.channel_success(id)?;
+        russh_sftp::server::run(
+            channel.into_stream(),
+            sftp::Sandbox {
+                root: self.root.clone(),
+                listed: false,
+            },
+        )
+        .await;
         Ok(())
     }
     async fn pty_request(
@@ -64,6 +91,8 @@ impl server::Handler for Echo {
     }
     async fn shell_request(&mut self, id: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
         s.channel_success(id)?;
+        self.shell = Some(id);
+        self.channels.remove(&id);
         let handle = s.handle();
         let source = self.id;
         tokio::spawn(async move {
@@ -89,6 +118,9 @@ impl server::Handler for Echo {
         data: &[u8],
         s: &mut Session,
     ) -> Result<(), Self::Error> {
+        if Some(id) != self.shell {
+            return Ok(());
+        }
         let marker = std::str::from_utf8(data).unwrap();
         self.received.lock().unwrap().push(marker.to_owned());
         if marker == "disconnect" {
@@ -145,7 +177,13 @@ async fn run(gui: bool, paste: bool) {
     for id in 1..=COUNT {
         let (socket, _) = listener.accept().await.unwrap();
         let received = Arc::new(Mutex::new(Vec::new()));
+        let root = dir.join(format!("remote-{id}"));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(format!("文件 {id}.txt")), b"123").unwrap();
         let echo = Echo {
+            root,
+            shell: None,
+            channels: Default::default(),
             id,
             secret: secret.clone(),
             received: received.clone(),
@@ -284,6 +322,7 @@ async fn peer(pid: u32) {
                 matches!(event(&mut p).await,Update::Layout(tabs,Some(active)) if active==id && tabs.len()==id as usize)
             );
         }
+        check_folders(&mut p).await;
         let mut times = vec![];
         for n in 0..5 {
             for id in 1..=COUNT {
@@ -328,4 +367,51 @@ async fn peer(pid: u32) {
     }
     send(&mut p, &Request::End).await.unwrap();
     while let Ok(Update::Frame(..)) = receive(&mut p).await {}
+}
+
+async fn check_folders(p: &mut NamedPipeClient) {
+    use protocol::files::{Browse, Side};
+    let local = env::current_dir().unwrap().join("local");
+    fs::create_dir(&local).unwrap();
+    for (ticket, side, path, create) in [
+        (1, Side::Local, local.to_str().unwrap(), Some("本机 目录")),
+        (2, Side::Remote, ".", Some("远程 目录")),
+        (3, Side::Remote, "/远程 目录", None),
+        (4, Side::Remote, "/", None),
+    ] {
+        send(
+            p,
+            &Request::Browse(
+                COUNT,
+                Browse {
+                    ticket,
+                    side,
+                    path: path.into(),
+                    create: create.map(str::to_owned),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let Update::Folder(COUNT, ack, from, result) = event(p).await else {
+            panic!("no folder response")
+        };
+        assert!(ticket == ack && side == from);
+        let folder = result.unwrap();
+        if let Some(dir) = create {
+            assert!(folder.entries.iter().any(|e| e.dir && e.name == dir))
+        }
+        if ticket == 3 {
+            assert!(folder.entries.is_empty())
+        }
+        if ticket == 4 {
+            assert_eq!(folder.path, "/");
+            assert!(
+                folder
+                    .entries
+                    .iter()
+                    .any(|e| !e.dir && e.name == format!("文件 {COUNT}.txt") && e.size == 3)
+            )
+        }
+    }
 }

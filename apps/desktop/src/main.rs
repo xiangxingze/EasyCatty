@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod clipboard;
+mod files;
 mod hosts;
 pub(crate) mod library;
 mod tabs;
@@ -78,6 +79,8 @@ pub(crate) struct EasyCatty {
     search: Entity<InputState>,
     highlight: String,
     last_size: Option<protocol::Size>,
+    files: Option<[files::Pane; 2]>,
+    browse_ticket: u64,
 }
 
 impl EasyCatty {
@@ -158,6 +161,8 @@ impl EasyCatty {
             search,
             highlight: String::new(),
             last_size: None,
+            files: None,
+            browse_ticket: 0,
         }
     }
 
@@ -189,6 +194,7 @@ impl EasyCatty {
                 self.paste = None;
                 self.highlight.clear();
                 self.search.update(cx, |f, cx| f.set_value("", window, cx));
+                self.files = None;
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
@@ -205,9 +211,14 @@ impl EasyCatty {
                 cx.notify();
                 return;
             }
+            Update::Folder(id, ticket, side, result) => {
+                self.folder_result(id, ticket, side, result, window, cx);
+                return;
+            }
             Update::Disconnected(id) => {
                 if self.active == Some(id) {
                     self.paste = None;
+                    self.files = None;
                     self.composition.clear();
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {

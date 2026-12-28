@@ -1,0 +1,65 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Copy, Clone, PartialEq, Eq)]
+pub enum Side {
+    Local,
+    Remote,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Browse {
+    pub ticket: u64,
+    pub side: Side,
+    pub path: String,
+    pub create: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Folder {
+    pub path: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+}
+
+// Never display arbitrary server messages (they can contain paths or secrets).
+#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Invalid,
+    Missing,
+    Permission,
+    Full,
+    Disconnected,
+    Unavailable,
+    Exists,
+    TooMany,
+    Io,
+}
+
+impl Problem {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "路径或名称无效。请使用本机盘符或远程绝对路径。",
+            Self::Missing => "找不到文件或目录。",
+            Self::Permission => "权限不足。",
+            Self::Full => "磁盘空间不足。",
+            Self::Disconnected => "连接中断或操作超时。",
+            Self::Unavailable => "服务器未提供可用的 SFTP 服务。",
+            Self::Exists => "目标已存在。",
+            Self::TooMany => "目录过大，未显示不完整的列表。",
+            Self::Io => "文件操作失败，请核对路径和文件状态。",
+        }
+    }
+}
+
+pub fn child(side: Side, parent: &str, name: &str) -> String {
+    match side {
+        Side::Local => format!("{}\\{name}", parent.trim_end_matches(['\\', '/'])),
+        Side::Remote => format!("{}/{name}", parent.trim_end_matches('/')),
+    }
+}

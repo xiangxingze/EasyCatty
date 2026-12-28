@@ -497,3 +497,78 @@ fn history_scroll_search_and_zoom_never_type_the_query(cx: &mut TestAppContext) 
     );
     assert!(rx.try_recv().is_err());
 }
+
+#[gpui::test]
+fn sftp_rejects_stale_folders_and_paths_do_not_enter_the_shell(cx: &mut TestAppContext) {
+    use protocol::{
+        Connection, Tab, Target,
+        files::{Folder, Side},
+    };
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let target = Target {
+        host: format!("node-{}.invalid", 1),
+        port: 22,
+        user: "fixture".into(),
+        pin: format!("SHA256:{}", "A".repeat(43)),
+    };
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            let tab = Tab {
+                id: 1,
+                online: true,
+                connection: Some(Connection {
+                    target,
+                    identity: None,
+                    profile: None,
+                }),
+            };
+            ui.apply(Update::Layout(vec![tab], Some(1)), w, cx);
+            let mut frame = demo_frame(1);
+            if let Update::Frame(_, f) = &mut frame {
+                f.demo = false
+            }
+            ui.apply(frame, w, cx);
+            ui.toggle_files(w, cx);
+            let Request::Browse(1, req) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(req.side == Side::Remote && req.path == ".");
+            for (id, ticket) in [(2, req.ticket), (1, req.ticket + 1)] {
+                ui.apply(
+                    Update::Folder(
+                        id,
+                        ticket,
+                        Side::Remote,
+                        Ok(Folder {
+                            path: "/wrong".into(),
+                            entries: vec![],
+                        }),
+                    ),
+                    w,
+                    cx,
+                );
+                ui.browse(Side::Remote, None, false, cx);
+                assert!(rx.try_recv().is_err());
+            }
+            ui.apply(
+                Update::Folder(
+                    1,
+                    req.ticket,
+                    Side::Remote,
+                    Ok(Folder {
+                        path: "/right".into(),
+                        entries: vec![],
+                    }),
+                ),
+                w,
+                cx,
+            );
+            ui.browse(Side::Remote, None, false, cx);
+            assert!(matches!(rx.try_recv(),Ok(Request::Browse(1,req)) if req.path=="/right"));
+            assert!(rx.try_recv().is_err());
+        })
+    });
+    cx.run_until_parked();
+    assert!(matches!(rx.try_recv(), Ok(Request::Key(1, Key::Resize(_)))));
+    assert!(rx.try_recv().is_err());
+}

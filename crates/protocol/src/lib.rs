@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod files;
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 pub const BACKGROUND: u32 = 0x0b121d;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -100,6 +101,7 @@ pub enum Request {
     Cancel,
     Key(SessionId, Input),
     View(SessionId, View),
+    Browse(SessionId, files::Browse),
     End,
 }
 
@@ -123,6 +125,12 @@ pub enum Update {
     Form(Option<Failure>),
     Password,
     Layout(Vec<Tab>, Option<SessionId>),
+    Folder(
+        SessionId,
+        u64,
+        files::Side,
+        Result<files::Folder, files::Problem>,
+    ),
     Disconnected(SessionId),
     Frame(SessionId, Screen),
 }
