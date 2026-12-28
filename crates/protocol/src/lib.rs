@@ -31,7 +31,7 @@ impl Size {
 }
 
 // Do not derive Debug: a message may carry credentials or terminal contents.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Target {
     pub host: String,
     pub port: u16,

@@ -3,17 +3,29 @@ use super::{EasyCatty, Page, Request, Root, Screen, Update, mpsc};
 use gpui::{AppContext, EntityInputHandler, TestAppContext, VisualTestContext};
 use protocol::{Direction, Input as Key, Size};
 
-#[gpui::test]
-fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
+fn form(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::Entity<EasyCatty>,
+    mpsc::Receiver<Request>,
+    &mut VisualTestContext,
+) {
     cx.update(super::init);
-    let (tx, mut rx) = mpsc::channel(32);
+    let (tx, rx) = mpsc::channel(32);
     let mut view = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let ui = cx.new(|cx| EasyCatty::with_requests(tx, window, cx));
+        let ui = cx.new(|cx| {
+            EasyCatty::with_requests(tx, Ok(super::library::Library::memory()), window, cx)
+        });
         view = Some(ui.clone());
         Root::new(ui, window, cx)
     });
-    let view = view.unwrap();
+    (view.unwrap(), rx, cx)
+}
+
+#[gpui::test]
+fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx);
     let apply = |update, cx: &mut VisualTestContext| {
         cx.update(|w, cx| view.update(cx, |ui, cx| ui.apply(update, w, cx)));
         cx.run_until_parked();
@@ -84,5 +96,34 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
+    assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn quick_connect_needs_explicit_save_and_selection_restores_target(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx);
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(Update::Form(None), w, cx);
+            ui.host
+                .update(cx, |s, cx| s.set_value("demo.invalid", w, cx));
+            ui.user.update(cx, |s, cx| s.set_value("fixture", w, cx));
+            ui.pin.update(cx, |s, cx| {
+                s.set_value(format!("SHA256:{}", "A".repeat(43)), w, cx)
+            });
+            ui.logged_in(cx);
+            assert!(ui.book.quick);
+            assert!(ui.book.library().unwrap().hosts().unwrap().is_empty());
+            ui.save_host(true, cx).unwrap();
+            let list = ui.book.library().unwrap().hosts().unwrap();
+            assert_eq!(list.len(), 1);
+            assert!(list[0].favorite && list[0].recent > 0);
+            ui.select_host(0, w, cx);
+            assert!(ui.target(cx).host.is_empty());
+            ui.select_host(list[0].id, w, cx);
+            assert!(ui.target(cx) == list[0].target);
+        })
+    });
+    cx.run_until_parked();
     assert!(rx.try_recv().is_err());
 }

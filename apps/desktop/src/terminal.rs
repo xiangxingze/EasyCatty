@@ -166,6 +166,15 @@ impl EasyCatty {
                                 .unwrap_or("关闭窗口保留会话，回到控制台按 Enter 接回"),
                         ),
                     )
+                    .when(!frame.demo && self.book.quick, |header| {
+                        header.child(Button::new("quick-favorite").label("收藏主机").on_click(
+                            cx.listener(|ui, _, window, cx| {
+                                ui.error = ui.save_host(true, cx).err();
+                                ui.focus.focus(window);
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(
                         Button::new("disconnect")
                             .danger()

@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod hosts;
+mod library;
 mod terminal;
 #[cfg(test)]
 mod ui_tests;
@@ -49,6 +51,7 @@ enum Page {
 
 struct EasyCatty {
     page: Page,
+    book: hosts::Book,
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
@@ -85,11 +88,12 @@ impl EasyCatty {
             });
         })
         .detach();
-        Self::with_requests(tx, window, cx)
+        Self::with_requests(tx, library::Library::local(), window, cx)
     }
 
     fn with_requests(
         tx: mpsc::Sender<Request>,
+        db: library::Result<library::Library>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,6 +103,7 @@ impl EasyCatty {
             port: cx.new(|cx| InputState::new(window, cx).default_value("22")),
             user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
             pin: cx.new(|cx| InputState::new(window, cx).placeholder("SHA256:…")),
+            book: hosts::Book::new(db, window, cx),
             requests: tx,
             error: None,
             focus: cx.focus_handle(),
@@ -148,6 +153,9 @@ impl EasyCatty {
             }
             Update::Frame(screen) => {
                 if !matches!(self.page, Page::Terminal(_)) {
+                    if !screen.demo {
+                        self.logged_in(cx);
+                    }
                     self.focus.focus(window);
                 }
                 Page::Terminal(screen)
@@ -172,13 +180,11 @@ impl EasyCatty {
     }
 
     fn connect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let target = Target {
-            host: self.host.read(cx).value().trim().to_owned(),
-            port: self.port.read(cx).value().trim().parse().unwrap_or(0),
-            user: self.user.read(cx).value().trim().to_owned(),
-            pin: self.pin.read(cx).value().trim().to_owned(),
-        };
-        if let Err(error) = target.validate() {
+        let target = self.target(cx);
+        if let Err(error) = target
+            .validate()
+            .and_then(|_| self.book.library()?.check_pin(&target))
+        {
             self.error = Some(error);
             cx.notify();
             return;
@@ -217,11 +223,14 @@ impl Render for EasyCatty {
             return self.terminal(window, cx).into_any_element();
         }
         let mut panel = div()
+            .id("connection-form")
             .w(px(494.))
+            .max_h(window.viewport_size().height - px(24.))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_4()
-            .p_6()
+            .gap_3()
+            .p_5()
             .rounded_xl()
             .border_1()
             .border_color(rgb(0x283747))
@@ -254,6 +263,7 @@ impl Render for EasyCatty {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("快速连接"),
                     )
+                    .child(field("主机名称", &self.book.name, 4))
                     .child(
                         div()
                             .flex()
@@ -263,6 +273,14 @@ impl Render for EasyCatty {
                     )
                     .child(field("用户名", &self.user, 2))
                     .child(field("可信主机指纹", &self.pin, 3))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(field("分组", &self.book.group, 5).flex_1())
+                            .child(field("标签", &self.book.tags, 6).flex_1()),
+                    )
+                    .child(self.host_actions(cx))
                     .child(
                         div()
                             .text_xs()
@@ -334,7 +352,17 @@ impl Render for EasyCatty {
             .justify_center()
             .bg(rgb(0x0b121d))
             .text_color(rgb(0xe7eff8))
-            .child(panel)
+            .when(matches!(self.page, Page::Form), |root| {
+                root.child(self.sidebar(cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(panel),
+            )
             .into_any_element()
     }
 }
@@ -369,10 +397,10 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(980.), px(660.)), cx);
+        let bounds = Bounds::centered(None, size(px(1060.), px(740.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(560.), px(560.))),
+            window_min_size: Some(size(px(850.), px(560.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("EasyCatty".into()),
                 ..Default::default()
