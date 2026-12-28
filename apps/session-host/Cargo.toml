@@ -18,3 +18,7 @@ tempfile = "3"
 [[test]]
 name = "reattach"
 harness = false
+
+[[test]]
+name = "loopback"
+harness = false

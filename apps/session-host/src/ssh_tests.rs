@@ -1,4 +1,4 @@
-//! In-memory SSH peer. No TCP listener, credentials, shell process or test machine.
+//! Synthetic SSH peers only: in-memory streams and single-use loopback sockets.
 use super::*;
 use russh::{
     ChannelId, Pty,
@@ -11,9 +11,17 @@ struct Echo(Arc<AtomicUsize>);
 impl server::Handler for Echo {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+    async fn auth_password(
+        &mut self,
+        _: &str,
+        password: &str,
+    ) -> Result<server::Auth, Self::Error> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(server::Auth::Accept)
+        Ok(if password == "fixture" {
+            server::Auth::Accept
+        } else {
+            server::Auth::reject()
+        })
     }
 
     async fn channel_open_session(
@@ -111,4 +119,82 @@ async fn pinned_ssh_opens_one_pty_and_echoes_utf8() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn rejected_password_does_not_retry() {
+    let auth = Arc::new(AtomicUsize::new(0));
+    let verified = handshake(true, auth.clone()).await.unwrap();
+    let result = timeout(Duration::from_secs(6), verified.login("wrong".into()))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(Failure::Rejected)));
+    assert_eq!(auth.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn lost_tcp_connection_ends_session_without_relogin() {
+    use std::net::{Ipv4Addr, Shutdown};
+    use tokio::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let target = Target {
+        host: Ipv4Addr::LOCALHOST.to_string(),
+        port: listener.local_addr().unwrap().port(),
+        user: "fixture".into(),
+        pin: key.public_key().fingerprint(HashAlg::Sha256).to_string(),
+    };
+    let connecting = tokio::spawn(Verified::connect(target));
+    let (sock, _) = listener.accept().await.unwrap();
+    let sock = sock.into_std().unwrap();
+    let cut = sock.try_clone().unwrap();
+    let mut cfg = server::Config::default();
+    cfg.keys.push(key);
+    let auth = Arc::new(AtomicUsize::new(0));
+    let _server = server::run_stream(
+        Arc::new(cfg),
+        TcpStream::from_std(sock).unwrap(),
+        Echo(auth.clone()),
+    )
+    .await
+    .unwrap();
+    let Ok(verified) = connecting.await.unwrap() else {
+        panic!("handshake")
+    };
+    let Ok(ssh) = verified.login("fixture".into()).await else {
+        panic!("login")
+    };
+    let (tx, rx) = mpsc::channel(8);
+    let screen = Arc::new(tokio::sync::Mutex::new(crate::terminal::Terminal::new(
+        false, tx,
+    )));
+    cut.shutdown(Shutdown::Both).unwrap();
+    timeout(Duration::from_secs(4), ssh.run(screen, rx))
+        .await
+        .expect("disconnect not detected")
+        .unwrap();
+    assert_eq!(auth.load(Ordering::Relaxed), 1);
+    assert!(
+        timeout(Duration::from_millis(150), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "waits for the real 20-second SSH handshake deadline"]
+async fn silent_tcp_peer_times_out() {
+    use std::net::Ipv4Addr;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let target = Target {
+        host: Ipv4Addr::LOCALHOST.to_string(),
+        port: listener.local_addr().unwrap().port(),
+        user: "fixture".into(),
+        pin: format!("SHA256:{}", "A".repeat(43)),
+    };
+    let connecting = tokio::spawn(Verified::connect(target));
+    let (_socket, _) = listener.accept().await.unwrap();
+    assert!(matches!(connecting.await.unwrap(), Err(Failure::Timeout)));
 }

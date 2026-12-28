@@ -2,11 +2,38 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener},
     grid::Dimensions,
-    term::{Config, TermMode, cell::Flags},
-    vte::ansi::{CursorShape, Processor},
+    term::{Config, TermMode, cell::Flags, color::Colors},
+    vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
 };
-use protocol::{Direction, Input, Screen, Size};
+use protocol::{BACKGROUND, Direction, Input, Screen, Size, Span, Style};
 use tokio::sync::mpsc;
+
+fn color(color: Color, overrides: &Colors) -> u32 {
+    const ANSI: [u32; 16] = [
+        0x172231, 0xf07886, 0x5edbb1, 0xecc176, 0x7bacff, 0xc8a1ff, 0x5ecbe1, 0xdce6f1, 0x8295ad,
+        0xff99a2, 0x92ecc2, 0xffdf9a, 0x9fc4ff, 0xd8baff, 0x88e6f1, 0xffffff,
+    ];
+    let pack = |Rgb { r, g, b }| u32::from_be_bytes([0, r, g, b]);
+    let index = match color {
+        Color::Spec(rgb) => return pack(rgb),
+        Color::Named(n) => n as usize,
+        Color::Indexed(i) => i as usize,
+    };
+    if let Some(rgb) = overrides[index] {
+        return pack(rgb);
+    }
+    match index {
+        0..=15 => ANSI[index],
+        16..=231 => {
+            let cube = [0u8, 95, 135, 175, 215, 255];
+            let i = index - 16;
+            u32::from_be_bytes([0, cube[i / 36], cube[i / 6 % 6], cube[i % 6]])
+        }
+        232..=255 => (8 + (index as u32 - 232) * 10) * 0x010101,
+        i if i == NamedColor::Background as usize => BACKGROUND,
+        _ => ANSI[7],
+    }
+}
 
 struct GridSize(Size);
 impl Dimensions for GridSize {
@@ -85,28 +112,79 @@ impl Terminal {
         self.dirty = false;
         let view = self.term.renderable_content();
         let mut lines = vec![String::new(); self.size.rows as usize];
+        let mut spans: Vec<Vec<Span>> = (0..self.size.rows).map(|_| Vec::new()).collect();
+        let mut merge = false;
         for cell in view.display_iter {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
-            let line = &mut lines[cell.point.line.0 as usize];
+            let row = cell.point.line.0 as usize;
+            let col = cell.point.column.0 as u16;
+            let line = &mut lines[row];
+            let start = line.len() as u16;
+            let cells = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
             if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
                 line.push(' ');
+                if cells == 2 {
+                    line.push(' ');
+                }
             } else {
                 line.push(cell.c);
                 if let Some(extra) = cell.zerowidth() {
                     line.extend(extra.iter().copied().take(8));
                 }
             }
+            let end = line.len() as u16;
+            let mut fg = color(cell.fg, view.colors);
+            let mut bg = color(cell.bg, view.colors);
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            let style = Style {
+                fg,
+                bg,
+                bold: cell.flags.contains(Flags::BOLD),
+                underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+            };
+            // GPUI's forced width counts glyphs. Isolate wide and combining cells so
+            // subsequent text always starts at the grid's true column.
+            let ascii = end == start + 1 && cells == 1;
+            if ascii
+                && merge
+                && let Some(last) = spans[row].last_mut()
+                && last.style == style
+            {
+                last.end = end;
+                last.cells += 1;
+            } else {
+                spans[row].push(Span {
+                    start,
+                    end,
+                    col,
+                    cells,
+                    style,
+                });
+            }
+            merge = ascii;
         }
-        for line in &mut lines {
+        for (line, row) in lines.iter_mut().zip(&mut spans) {
             line.truncate(line.trim_end_matches(' ').len());
+            for span in row.iter_mut() {
+                span.end = span.end.min(line.len() as u16);
+                span.start = span.start.min(span.end);
+            }
+            row.retain(|s| s.start != s.end || s.style.bg != BACKGROUND || s.style.underline);
         }
         let pos = view.cursor.point;
         let cursor = (view.cursor.shape != CursorShape::Hidden)
             .then_some((pos.column.0 as u16, pos.line.0 as u16));
         Some(Screen {
             lines,
+            spans,
             cursor,
             size: self.size,
             demo: self.demo,
@@ -140,6 +218,37 @@ mod tests {
         assert_eq!(t.arrow(Direction::Left), "\x1b[D");
         t.feed(b"\x1b[?1h");
         assert_eq!(t.arrow(Direction::Left), "\x1bOD");
+    }
+
+    #[test]
+    fn colored_wide_and_combining_cells_keep_alignment() {
+        let mut t = term();
+        t.feed("ab\x1b[1;4;38;2;17;34;51;48;5;196m中\x1b[0me\u{301}Z".as_bytes());
+        let frame = t.snapshot(true).unwrap();
+        let row = &frame.spans[0];
+        assert_eq!(&frame.lines[0], "ab中e\u{301}Z");
+        assert_eq!(
+            (row[1].col, row[1].cells, row[2].col, row[3].col),
+            (2, 2, 4, 5)
+        );
+        assert_eq!((row[1].style.fg, row[1].style.bg), (0x112233, 0xff0000));
+        assert!(row[1].style.bold && row[1].style.underline);
+        assert_eq!(frame.cursor, Some((6, 0)));
+    }
+
+    #[test]
+    fn alternate_screen_resize_inverse_and_restore() {
+        let mut t = term();
+        t.feed(b"shell\x1b[?1049h\x1b[H\x1b[?25l\x1b[7;38;5;240mTUI\x1b[0m\x1b[8msecret");
+        let frame = t.snapshot(true).unwrap();
+        assert_eq!(frame.lines[0], "TUI");
+        assert_eq!(frame.spans[0][0].style.bg, 0x585858);
+        assert!(frame.cursor.is_none());
+        t.resize(Size { cols: 90, rows: 28 });
+        t.feed(b"\x1b[?1049l\x1b[?25h");
+        let frame = t.snapshot(true).unwrap();
+        assert_eq!(frame.lines[0], "shell");
+        assert!(frame.cursor.is_some());
     }
 
     #[test]

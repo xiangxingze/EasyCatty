@@ -1,6 +1,8 @@
 use super::*;
-use protocol::{Direction, Input as Key};
+use protocol::{BACKGROUND, Direction, Input as Key, Style};
 use std::ops::Range;
+
+gpui::actions!(terminal, [SendTab]);
 
 const CELL: f32 = 9.;
 const LINE: f32 = 21.;
@@ -61,10 +63,25 @@ impl EasyCatty {
         let Page::Terminal(frame) = &self.page else {
             return;
         };
-        for (i, line) in frame.lines.iter().enumerate() {
-            if !line.is_empty() {
-                let origin = bounds.origin + point(px(0.), px(i as f32 * LINE));
-                draw(line, origin, 0xdce6f1, window, cx);
+        for (i, (line, spans)) in frame.lines.iter().zip(&frame.spans).enumerate() {
+            for span in spans {
+                let origin = bounds.origin + point(px(span.col as f32 * CELL), px(i as f32 * LINE));
+                let width = px(span.cells as f32 * CELL);
+                if span.style.bg != BACKGROUND {
+                    window.paint_quad(fill(
+                        Bounds::new(origin, size(width, px(LINE))),
+                        rgb(span.style.bg),
+                    ));
+                }
+                if span.style.underline {
+                    window.paint_quad(fill(
+                        Bounds::new(origin + point(px(0.), px(LINE - 2.)), size(width, px(1.))),
+                        rgb(span.style.fg),
+                    ));
+                }
+                if let Some(text) = line.get(span.start as usize..span.end as usize) {
+                    draw(text, origin, span.style, window, cx);
+                }
             }
         }
         let p = self.point(bounds);
@@ -72,7 +89,18 @@ impl EasyCatty {
             window.paint_quad(fill(Bounds::new(p, size(px(2.), px(LINE))), rgb(0x5ee6be)));
         }
         if !self.composition.is_empty() {
-            draw(&self.composition, p, 0xffcc80, window, cx);
+            draw(
+                &self.composition,
+                p,
+                Style {
+                    fg: 0xffcc80,
+                    bg: BACKGROUND,
+                    bold: false,
+                    underline: false,
+                },
+                window,
+                cx,
+            );
         }
     }
 
@@ -105,9 +133,16 @@ impl EasyCatty {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0b121d))
+            .bg(rgb(BACKGROUND))
             .text_color(rgb(0xdce6f1))
             .track_focus(&self.focus)
+            .key_context("EasyCattyTerminal")
+            .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
+                if ui.composition.is_empty() {
+                    ui.input(Key::Text("\t".into()), cx);
+                }
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
                 if ui.composition.is_empty() {
                     if let Some(key) = special_key(&event.keystroke) {
@@ -167,19 +202,29 @@ impl EasyCatty {
     }
 }
 
-fn draw(text: &str, origin: Point<Pixels>, color: u32, window: &mut Window, cx: &mut App) {
+fn draw(text: &str, origin: Point<Pixels>, style: Style, window: &mut Window, cx: &mut App) {
+    let text = text.trim_end_matches(' ');
+    if text.is_empty() {
+        return;
+    }
+    let mut face = font("Consolas");
+    if style.bold {
+        face.weight = FontWeight::BOLD;
+    }
     let run = TextRun {
         len: text.len(),
-        font: font("Consolas"),
-        color: rgb(color).into(),
+        font: face,
+        color: rgb(style.fg).into(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let shaped =
-        window
-            .text_system()
-            .shape_line(text.to_owned().into(), px(16.), &[run], Some(px(CELL)));
+    let shaped = window.text_system().shape_line(
+        text.to_owned().into(),
+        px(16.),
+        &[run],
+        text.is_ascii().then_some(px(CELL)),
+    );
     let _ = shaped.paint(origin, px(LINE), window, cx);
 }
 
@@ -259,6 +304,23 @@ impl EntityInputHandler for EasyCatty {
 #[cfg(test)]
 mod tests {
     use super::{Key, Keystroke, special_key};
+    #[test]
+    fn editing_keys_have_distinct_encodings() {
+        for (name, expected) in [
+            ("enter", "\r"),
+            ("tab", "\t"),
+            ("backspace", "\x7f"),
+            ("escape", "\x1b"),
+            ("delete", "\x1b[3~"),
+        ] {
+            let k = Keystroke {
+                key: name.into(),
+                ..Default::default()
+            };
+            assert_eq!(special_key(&k), Some(Key::Text(expected.into())));
+        }
+    }
+
     #[test]
     fn regular_text_has_one_input_path_and_ctrl_c_is_interrupt() {
         let mut k = Keystroke {

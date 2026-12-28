@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod terminal;
+#[cfg(test)]
+mod ui_tests;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -41,7 +43,8 @@ enum Page {
     Waiting(&'static str),
     Password(Entity<InputState>),
     Terminal(Screen),
-    Closed,
+    Ending(&'static str),
+    Closed(&'static str),
 }
 
 struct EasyCatty {
@@ -78,12 +81,18 @@ impl EasyCatty {
                 }
             }
             let _ = this.update(cx, |ui, cx| {
-                ui.page = Page::Closed;
-                cx.notify();
+                ui.disconnected(cx);
             });
         })
         .detach();
+        Self::with_requests(tx, window, cx)
+    }
 
+    fn with_requests(
+        tx: mpsc::Sender<Request>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             page: Page::Waiting("正在连接本机会话进程…"),
             host: cx.new(|cx| InputState::new(window, cx).placeholder("主机名或 IP 地址")),
@@ -98,7 +107,23 @@ impl EasyCatty {
         }
     }
 
+    fn disconnected(&mut self, cx: &mut Context<Self>) {
+        let reason = match &self.page {
+            Page::Ending(_) => "会话已结束。",
+            Page::Terminal(frame) if !frame.demo => "SSH 连接已断开，未自动重连。",
+            _ => "与本机会话进程的连接已断开。",
+        };
+        self.error = None;
+        self.composition.clear();
+        self.page = Page::Closed(reason);
+        cx.notify();
+    }
+
     fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        // A final in-flight frame must not reactivate input after the user chose End.
+        if matches!(self.page, Page::Ending(_) | Page::Closed(_)) {
+            return;
+        }
         self.page = match update {
             Update::Form(failure) => {
                 self.error = failure.map(|f| match f {
@@ -132,9 +157,14 @@ impl EasyCatty {
     }
 
     fn submit(&mut self, request: Request, status: &'static str, cx: &mut Context<Self>) {
+        let ending = matches!(request, Request::End);
         if self.requests.try_send(request).is_ok() {
             self.error = None;
-            self.page = Page::Waiting(status);
+            self.page = if ending {
+                Page::Ending(status)
+            } else {
+                Page::Waiting(status)
+            };
         } else {
             self.error = Some("会话进程暂不可用，请重试。");
         }
@@ -284,9 +314,9 @@ impl Render for EasyCatty {
                             ),
                     );
             }
-            Page::Waiting(label) => panel = panel.child(*label),
-            Page::Closed => {
-                panel = panel.child("会话已结束或连接已断开。未自动重连。").child(
+            Page::Waiting(label) | Page::Ending(label) => panel = panel.child(*label),
+            Page::Closed(reason) => {
+                panel = panel.child(*reason).child(
                     Button::new("close")
                         .label("关闭窗口")
                         .on_click(|_, window, _| window.remove_window()),
@@ -309,6 +339,16 @@ impl Render for EasyCatty {
     }
 }
 
+fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    // Terminal Tab must take precedence over the form's focus navigation.
+    cx.bind_keys([KeyBinding::new(
+        "tab",
+        terminal::SendTab,
+        Some("EasyCattyTerminal"),
+    )]);
+}
+
 fn main() {
     let Some(pid) = std::env::args().nth(1).and_then(|s| s.parse::<u32>().ok()) else {
         // Double-clicking desktop.exe starts the host, which launches its own UI child.
@@ -321,7 +361,7 @@ fn main() {
         std::process::exit(2);
     }
     Application::new().run(move |cx| {
-        gpui_component::init(cx);
+        init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {

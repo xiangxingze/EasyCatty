@@ -6,8 +6,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 1;
-const MAX_FRAME: usize = 2 * 1024 * 1024;
+const VERSION: u8 = 2;
+pub const BACKGROUND: u32 = 0x0b121d;
+const MAX_FRAME: usize = 3 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
@@ -87,6 +88,24 @@ pub enum Update {
     Frame(Screen),
 }
 
+// Offsets are UTF-8 bytes; columns and widths are terminal cells, not glyph counts.
+#[derive(Serialize, Deserialize)]
+pub struct Span {
+    pub start: u16,
+    pub end: u16,
+    pub col: u16,
+    pub cells: u16,
+    pub style: Style,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub fg: u32,
+    pub bg: u32,
+    pub bold: bool,
+    pub underline: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Failure {
     Invalid,
@@ -117,11 +136,12 @@ pub struct Screen {
     pub size: Size,
     pub cursor: Option<(u16, u16)>,
     pub lines: Vec<String>,
+    pub spans: Vec<Vec<Span>>,
     pub demo: bool,
 }
 
 pub async fn send<W: AsyncWrite + Unpin, T: Serialize>(out: &mut W, value: &T) -> io::Result<()> {
-    let body = rmp_serde::to_vec_named(value).map_err(io::Error::other)?;
+    let body = rmp_serde::to_vec(value).map_err(io::Error::other)?;
     if body.len() > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
