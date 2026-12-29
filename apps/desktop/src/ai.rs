@@ -3,7 +3,7 @@ use gpui_component::Disableable;
 use serde::{Deserialize, Serialize};
 use std::{ffi::c_void, path::PathBuf, ptr};
 
-pub const WIDTH: f32 = 388.;
+pub const WIDTH: f32 = 408.;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiConfig {
@@ -32,9 +32,9 @@ pub enum RiskLevel {
 impl RiskLevel {
     pub fn label(self) -> &'static str {
         match self {
-            Self::ReadOnly => "只读诊断",
-            Self::Modify => "状态变更",
-            Self::Destructive => "高危破坏",
+            Self::ReadOnly => "只读",
+            Self::Modify => "变更",
+            Self::Destructive => "高危",
         }
     }
 
@@ -129,7 +129,8 @@ impl AiState {
         let config = load_config();
         let has_key = key_path().is_some_and(|p| p.exists());
         let prompt = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("描述排障问题，例如：为什么 8080 端口起不来？")
+            InputState::new(window, cx)
+                .placeholder("询问 EasyCatty 副驾 — 按 Enter 发送，命令仅填入不自动执行")
         });
         cx.subscribe_in(
             &prompt,
@@ -840,7 +841,17 @@ impl EasyCatty {
 
     #[inline(never)]
     fn ai_header(&self, online_ready: bool, cx: &mut Context<Self>) -> AnyElement {
+        let dot_col = if online_ready {
+            theme::p().success
+        } else {
+            theme::p().info
+        };
         div()
+            .h(px(40.))
+            .px_3()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(theme::p().border_subtle))
             .flex()
             .items_center()
             .justify_between()
@@ -850,30 +861,16 @@ impl EasyCatty {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .min_w_0()
+                    .child(icons::icon("sparkles", 14., theme::p().accent_text))
                     .child(
                         div()
-                            .text_sm()
+                            .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme::p().text))
-                            .child("AI 运维副驾"),
+                            .child("EasyCatty 副驾"),
                     )
-                    .child(theme::pill(
-                        if online_ready {
-                            "在线模型"
-                        } else {
-                            "离线诊断"
-                        },
-                        if online_ready {
-                            theme::p().success_text
-                        } else {
-                            theme::p().info
-                        },
-                        if online_ready {
-                            theme::p().success_bg
-                        } else {
-                            theme::p().info_bg
-                        },
-                    )),
+                    .child(theme::dot(dot_col)),
             )
             .child(
                 div()
@@ -881,24 +878,17 @@ impl EasyCatty {
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new("ai-settings-toggle")
-                            .xsmall()
-                            .ghost()
-                            .label(if self.ai.settings_open {
-                                "收起配置"
-                            } else {
-                                "配置"
-                            })
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.ai.settings_open = !ui.ai.settings_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("ai-clear")
-                            .xsmall()
-                            .ghost()
-                            .label("清空")
+                        div()
+                            .id("ai-clear")
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(rgb(theme::p().elevated)))
+                            .child(icons::icon("plus", 13., theme::p().text_muted))
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.ai.messages.clear();
                                 ui.ai.error = None;
@@ -907,10 +897,43 @@ impl EasyCatty {
                             })),
                     )
                     .child(
-                        Button::new("ai-close")
-                            .xsmall()
-                            .ghost()
-                            .label("收起")
+                        div()
+                            .id("ai-settings-toggle")
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(self.ai.settings_open, |d| d.bg(rgba(theme::p().accent_bg)))
+                            .hover(|s| s.bg(rgb(theme::p().elevated)))
+                            .child(icons::icon(
+                                "settings",
+                                13.,
+                                if self.ai.settings_open {
+                                    theme::p().accent_text
+                                } else {
+                                    theme::p().text_muted
+                                },
+                            ))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.ai.settings_open = !ui.ai.settings_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ai-close")
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(rgb(theme::p().elevated)))
+                            .child(icons::icon("win-close", 12., theme::p().text_muted))
                             .on_click(cx.listener(|ui, _, w, cx| ui.toggle_ai(w, cx))),
                     ),
             )
@@ -919,12 +942,40 @@ impl EasyCatty {
 
     #[inline(never)]
     fn ai_settings_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let preset_btn = |id: &'static str,
+                          label: &'static str,
+                          url: &'static str,
+                          model: &'static str,
+                          cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .rounded_md()
+                .bg(rgb(theme::p().elevated))
+                .border_1()
+                .border_color(rgb(theme::p().border_subtle))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(rgb(theme::p().text_muted))
+                .hover(|s| {
+                    s.border_color(rgba(theme::p().accent_border))
+                        .text_color(rgb(theme::p().text))
+                })
+                .child(label)
+                .on_click(cx.listener(move |ui, _, w, cx| {
+                    ui.ai.base_url.update(cx, |s, cx| s.set_value(url, w, cx));
+                    ui.ai.model.update(cx, |s, cx| s.set_value(model, w, cx));
+                    cx.notify();
+                }))
+        };
         div()
-            .p_3()
-            .rounded_lg()
+            .px_4()
+            .py_3()
+            .flex_shrink_0()
             .bg(rgb(theme::p().surface))
-            .border_1()
-            .border_color(rgb(theme::p().border))
+            .border_b_1()
+            .border_color(rgb(theme::p().border_subtle))
             .flex()
             .flex_col()
             .gap_2()
@@ -938,7 +989,7 @@ impl EasyCatty {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme::p().text))
-                            .child("OpenAI 兼容接口（BYOK）"),
+                            .child("模型与接口（BYOK）"),
                     )
                     .when(self.ai.has_key, |r| {
                         r.child(theme::pill(
@@ -948,14 +999,78 @@ impl EasyCatty {
                         ))
                     }),
             )
-            .child(Input::new(&self.ai.base_url).xsmall())
-            .child(Input::new(&self.ai.model).xsmall())
-            .child(Input::new(&self.ai.api_key).xsmall())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(preset_btn(
+                        "ai-preset-deepseek",
+                        "DeepSeek",
+                        "https://api.deepseek.com/v1",
+                        "deepseek-chat",
+                        cx,
+                    ))
+                    .child(preset_btn(
+                        "ai-preset-openai",
+                        "OpenAI",
+                        "https://api.openai.com/v1",
+                        "gpt-4o-mini",
+                        cx,
+                    ))
+                    .child(preset_btn(
+                        "ai-preset-ollama",
+                        "Ollama 本地",
+                        "http://127.0.0.1:11434/v1",
+                        "qwen2.5:7b",
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::p().text_dim))
+                            .child("接口地址"),
+                    )
+                    .child(Input::new(&self.ai.base_url).xsmall()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::p().text_dim))
+                            .child("模型名称"),
+                    )
+                    .child(Input::new(&self.ai.model).xsmall()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::p().text_dim))
+                            .child("API Key（独立 DPAPI 加密，不入明文配置）"),
+                    )
+                    .child(Input::new(&self.ai.api_key).xsmall().mask_toggle()),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .pt_1()
                     .child(
                         Button::new("ai-key-clear")
                             .xsmall()
@@ -983,80 +1098,141 @@ impl EasyCatty {
     }
 
     #[inline(never)]
-    fn ai_context_toggle(&self, ctx_lines: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn ai_empty_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let card = |id: &'static str,
+                    icon: &'static str,
+                    title: &'static str,
+                    sub: &'static str,
+                    prompt: &'static str,
+                    cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(theme::p().surface))
+                .border_1()
+                .border_color(rgb(theme::p().border_subtle))
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(rgb(theme::p().elevated))
+                        .border_color(rgba(theme::p().accent_border))
+                })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.send_ai_prompt(Some(prompt), cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(icons::icon(icon, 13., theme::p().accent_text))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme::p().text))
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::p().text_dim))
+                        .child(sub),
+                )
+        };
         div()
-            .id("ai-ctx-toggle")
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(rgb(theme::p().surface))
-            .border_1()
-            .border_color(if self.ai.config.attach_context {
-                rgba(theme::p().accent_border)
-            } else {
-                rgb(theme::p().border_subtle)
-            })
-            .cursor_pointer()
+            .flex_1()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .on_click(cx.listener(|ui, _, _, cx| {
-                ui.ai.config.attach_context = !ui.ai.config.attach_context;
-                let _ = save_config_file(&ui.ai.config);
-                cx.notify();
-            }))
+            .flex_col()
+            .justify_center()
+            .gap_4()
+            .py_6()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(theme::p().text_muted))
-                    .truncate()
-                    .child(if self.ai.config.attach_context {
-                        format!("✓ 附带屏幕上下文（最近 {ctx_lines} 行，已脱敏）")
-                    } else {
-                        "○ 不附带终端屏幕上下文（纯问答）".into()
-                    }),
-            )
-            .into_any_element()
-    }
-
-    #[inline(never)]
-    fn ai_quick_chips(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .child(
-                Button::new("ai-q-err")
-                    .xsmall()
-                    .label("分析当前报错")
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.send_ai_prompt(Some("分析当前终端报错并给出只读排查命令"), cx);
-                    })),
-            )
-            .child(
-                Button::new("ai-q-port")
-                    .xsmall()
-                    .label("排查端口")
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.send_ai_prompt(Some("排查当前监听端口与进程占用"), cx);
-                    })),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .h(px(40.))
+                            .rounded_xl()
+                            .bg(rgba(theme::p().accent_bg))
+                            .border_1()
+                            .border_color(rgba(theme::p().accent_border))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon("sparkles", 20., theme::p().accent_text)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::p().text))
+                            .child("有什么可以帮你排查的？"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::p().text_dim))
+                            .child("自动脱敏终端上下文 · 命令仅填入不自动执行"),
+                    ),
             )
             .child(
-                Button::new("ai-q-res")
-                    .xsmall()
-                    .label("磁盘内存")
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.send_ai_prompt(Some("检查磁盘空间与高内存占用进程"), cx);
-                    })),
-            )
-            .child(
-                Button::new("ai-q-svc")
-                    .xsmall()
-                    .label("服务状态")
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.send_ai_prompt(Some("排查异常服务与最近错误日志"), cx);
-                    })),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(card(
+                                "ai-q-err",
+                                "bolt",
+                                "分析当前报错",
+                                "读取屏幕异常并给排查建议",
+                                "分析当前终端报错并给出只读排查命令",
+                                cx,
+                            ))
+                            .child(card(
+                                "ai-q-port",
+                                "terminal",
+                                "排查端口占用",
+                                "定位监听端口与进程 PID",
+                                "排查当前监听端口与进程占用",
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(card(
+                                "ai-q-res",
+                                "server",
+                                "磁盘与内存",
+                                "检查空间、inode 与高耗进程",
+                                "检查磁盘空间与高内存占用进程",
+                                cx,
+                            ))
+                            .child(card(
+                                "ai-q-svc",
+                                "shield",
+                                "服务与日志",
+                                "查看异常服务与最近错误日志",
+                                "排查异常服务与最近错误日志",
+                                cx,
+                            )),
+                    ),
             )
             .into_any_element()
     }
@@ -1069,72 +1245,188 @@ impl EasyCatty {
         suggestion: &CommandSuggestion,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (rfg, rbg) = suggestion.risk.colors();
+        let (rfg, _) = suggestion.risk.colors();
         let cmd_for_insert = suggestion.command.clone();
         let cmd_for_copy = suggestion.command.clone();
         div()
-            .p_2()
-            .rounded_md()
+            .rounded_lg()
             .bg(rgb(theme::p().input_bg))
             .border_1()
-            .border_color(rgb(theme::p().border))
+            .border_color(rgb(theme::p().border_subtle))
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap_2()
             .child(
                 div()
+                    .px_2p5()
+                    .py(px(5.))
+                    .bg(rgb(theme::p().surface))
+                    .border_b_1()
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(theme::pill(suggestion.risk.label(), rfg, rbg))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(theme::dot(rfg))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(rfg))
+                                    .child(suggestion.risk.label()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(theme::p().text_dim))
+                                    .child(suggestion.reason),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id(("ai-copy", mi * 64 + ci))
+                                    .px_1p5()
+                                    .py(px(2.))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(rgb(theme::p().text_muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(theme::p().elevated))
+                                            .text_color(rgb(theme::p().text))
+                                    })
+                                    .child(icons::icon("copy", 11., theme::p().text_muted))
+                                    .child("复制")
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            cmd_for_copy.clone(),
+                                        ));
+                                        ui.ai.notice = Some("命令已复制到剪贴板。".into());
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("ai-insert", mi * 64 + ci))
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_sm()
+                                    .bg(rgba(theme::p().accent_bg))
+                                    .border_1()
+                                    .border_color(rgba(theme::p().accent_border))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::p().accent_text))
+                                    .hover(|s| {
+                                        s.bg(rgb(theme::p().accent)).text_color(rgb(0xffffff))
+                                    })
+                                    .child(icons::icon(
+                                        "corner-down-left",
+                                        11.,
+                                        theme::p().accent_text,
+                                    ))
+                                    .child("填入终端")
+                                    .on_click(cx.listener(move |ui, _, w, cx| {
+                                        ui.insert_ai_command(cmd_for_insert.clone(), w, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_start()
+                    .gap_1p5()
+                    .font_family("Consolas")
+                    .text_xs()
+                    .child(div().text_color(rgb(theme::p().text_dim)).child("$"))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_dim))
-                            .child(suggestion.reason),
-                    ),
-            )
-            .child(
-                div()
-                    .font_family("Consolas")
-                    .text_xs()
-                    .text_color(rgb(theme::p().text))
-                    .child(suggestion.command.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new(("ai-copy", mi * 64 + ci))
-                            .xsmall()
-                            .ghost()
-                            .label("复制")
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    cmd_for_copy.clone(),
-                                ));
-                                ui.ai.notice = Some("命令已复制到剪贴板。".into());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(("ai-insert", mi * 64 + ci))
-                            .xsmall()
-                            .primary()
-                            .label("填入终端（不回车）")
-                            .on_click(cx.listener(move |ui, _, w, cx| {
-                                ui.insert_ai_command(cmd_for_insert.clone(), w, cx);
-                            })),
+                            .text_color(rgb(theme::p().text))
+                            .child(suggestion.command.clone()),
                     ),
             )
             .into_any_element()
+    }
+
+    #[inline(never)]
+    fn ai_prose_block(&self, text: &str) -> AnyElement {
+        let mut col = div().flex().flex_col().gap_1p5();
+        let mut in_fence = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence || line.is_empty() {
+                continue;
+            }
+            if let Some(heading) = line
+                .strip_prefix("### ")
+                .or_else(|| line.strip_prefix("## "))
+                .or_else(|| line.strip_prefix("# "))
+            {
+                col = col.child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::p().text))
+                        .child(heading.to_owned()),
+                );
+            } else if let Some(item) = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))
+                .or_else(|| line.strip_prefix("• "))
+            {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(rgb(theme::p().text_muted))
+                        .child(div().text_color(rgb(theme::p().accent_text)).child("•"))
+                        .child(div().flex_1().min_w_0().child(item.to_owned())),
+                );
+            } else {
+                col = col.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::p().text))
+                        .child(line.to_owned()),
+                );
+            }
+        }
+        col.into_any_element()
     }
 
     #[inline(never)]
@@ -1143,138 +1435,237 @@ impl EasyCatty {
             .id("ai-messages")
             .flex_1()
             .min_h_0()
+            .px_4()
+            .py_3()
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3();
+            .gap_4();
 
         if self.ai.messages.is_empty() {
-            list = list.child(
-                div()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(theme::p().surface))
-                    .border_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::p().text))
-                            .child("受控运维安全边界"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child(
-                                "1. 显式上下文：仅勾选时附带可见屏幕，自动脱敏私钥/Token/密码。",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child(
-                                "2. 绝不自动执行：命令按风险分级，仅支持「填入（不回车）」或复制。",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child(
-                                "3. 永不触碰凭据库：API Key 走 Windows DPAPI 独立加密，不落明文。",
-                            ),
-                    ),
-            );
+            return list.child(self.ai_empty_welcome(cx)).into_any_element();
         }
 
         for (mi, msg) in self.ai.messages.iter().enumerate() {
             if msg.user {
                 list = list.child(
-                    div()
-                        .ml_6()
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(rgba(theme::p().accent_bg))
-                        .border_1()
-                        .border_color(rgba(theme::p().accent_border))
-                        .text_xs()
-                        .text_color(rgb(theme::p().text))
-                        .child(msg.text.clone()),
+                    div().flex().justify_end().child(
+                        div()
+                            .max_w(px(320.))
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .bg(rgb(theme::p().surface))
+                            .border_1()
+                            .border_color(rgb(theme::p().border_subtle))
+                            .text_xs()
+                            .text_color(rgb(theme::p().text))
+                            .child(msg.text.clone()),
+                    ),
                 );
             } else {
-                let mut card = div()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(theme::p().surface))
-                    .border_1()
-                    .border_color(rgb(theme::p().border_subtle))
+                let mut turn = div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_2p5()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_1p5()
+                            .child(icons::icon("sparkles", 12., theme::p().accent_text))
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::p().accent_text))
-                                    .child("AI 副驾建议"),
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::p().text_muted))
+                                    .child("EasyCatty 副驾"),
                             )
                             .when_some(msg.mode_tag, |row, tag| {
-                                row.child(theme::chip(tag, theme::p().text_dim))
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::p().text_dim))
+                                        .child(format!("· {tag}")),
+                                )
                             }),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text))
-                            .child(msg.text.clone()),
-                    );
+                    .child(self.ai_prose_block(&msg.text));
                 for (ci, suggestion) in msg.commands.iter().enumerate() {
-                    card = card.child(self.ai_command_card(mi, ci, suggestion, cx));
+                    turn = turn.child(self.ai_command_card(mi, ci, suggestion, cx));
                 }
-                list = list.child(card);
+                list = list.child(turn);
             }
         }
         list.into_any_element()
     }
 
     #[inline(never)]
-    fn ai_input_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn ai_composer(
+        &self,
+        ctx_lines: usize,
+        online_ready: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let model_label = if online_ready {
+            if self.ai.config.model.is_empty() {
+                "在线模型".to_owned()
+            } else {
+                self.ai.config.model.clone()
+            }
+        } else {
+            "离线诊断".to_owned()
+        };
+        let send_bg = if self.ai.busy {
+            theme::p().elevated
+        } else {
+            theme::p().accent
+        };
         div()
-            .flex()
-            .items_center()
-            .gap_2()
+            .px_3()
+            .pb_3()
+            .pt_1()
+            .flex_shrink_0()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.ai.prompt).xsmall()),
-            )
-            .child(
-                Button::new("ai-send")
-                    .xsmall()
-                    .primary()
-                    .disabled(self.ai.busy)
-                    .label(if self.ai.busy {
-                        "思考中…"
-                    } else {
-                        "发送"
-                    })
-                    .on_click(cx.listener(|ui, _, w, cx| {
-                        ui.send_ai_prompt(None, cx);
-                        ui.ai.prompt.update(cx, |s, cx| s.set_value("", w, cx));
-                    })),
+                    .rounded_xl()
+                    .bg(rgb(theme::p().surface))
+                    .border_1()
+                    .border_color(rgb(theme::p().border))
+                    .px_3()
+                    .pt_2p5()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div().min_h(px(34.)).flex().items_center().child(
+                            Input::new(&self.ai.prompt)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .id("ai-ctx-toggle")
+                                            .px_2()
+                                            .py(px(3.))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .bg(if self.ai.config.attach_context {
+                                                rgba(theme::p().accent_bg)
+                                            } else {
+                                                rgb(theme::p().elevated)
+                                            })
+                                            .border_1()
+                                            .border_color(if self.ai.config.attach_context {
+                                                rgba(theme::p().accent_border)
+                                            } else {
+                                                rgb(theme::p().border_subtle)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .text_color(rgb(if self.ai.config.attach_context {
+                                                theme::p().accent_text
+                                            } else {
+                                                theme::p().text_dim
+                                            }))
+                                            .on_click(cx.listener(|ui, _, _, cx| {
+                                                ui.ai.config.attach_context =
+                                                    !ui.ai.config.attach_context;
+                                                let _ = save_config_file(&ui.ai.config);
+                                                cx.notify();
+                                            }))
+                                            .child(if self.ai.config.attach_context {
+                                                format!("@ 屏幕 {ctx_lines}行")
+                                            } else {
+                                                "@ 屏幕 关".into()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ai-model-chip")
+                                            .px_2()
+                                            .py(px(3.))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(theme::p().elevated)))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .text_color(rgb(theme::p().text_muted))
+                                            .on_click(cx.listener(|ui, _, _, cx| {
+                                                ui.ai.settings_open = !ui.ai.settings_open;
+                                                cx.notify();
+                                            }))
+                                            .child(theme::dot(if online_ready {
+                                                theme::p().success
+                                            } else {
+                                                theme::p().info
+                                            }))
+                                            .child(model_label)
+                                            .child(icons::icon(
+                                                "chevron-down",
+                                                11.,
+                                                theme::p().text_dim,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .text_color(rgb(theme::p().text_dim))
+                                            .child(icons::icon(
+                                                "shield",
+                                                11.,
+                                                theme::p().success_text,
+                                            ))
+                                            .child("只填不执行"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("ai-send")
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(send_bg))
+                                    .when(!self.ai.busy, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(rgb(theme::p().accent_hover)))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icons::icon("arrow-up", 14., 0xffffff))
+                                    .on_click(cx.listener(|ui, _, w, cx| {
+                                        if ui.ai.busy {
+                                            return;
+                                        }
+                                        ui.send_ai_prompt(None, cx);
+                                        ui.ai.prompt.update(cx, |s, cx| s.set_value("", w, cx));
+                                    })),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -1295,26 +1686,27 @@ impl EasyCatty {
             .w(px(WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(theme::p().chrome))
+            .bg(rgb(theme::p().sidebar))
             .border_l_1()
             .border_color(rgb(theme::p().border_subtle))
-            .p_3()
             .flex()
             .flex_col()
-            .gap_3()
             .child(self.ai_header(online_ready, cx))
             .when(self.ai.settings_open, |col| {
                 col.child(self.ai_settings_card(cx))
             })
-            .child(self.ai_context_toggle(ctx_lines, cx))
-            .child(self.ai_quick_chips(cx))
+            .child(self.ai_messages_list(cx))
             .when_some(self.ai.error.clone(), |col, err| {
                 col.child(
                     div()
+                        .mx_3()
+                        .mb_1()
                         .px_3()
-                        .py_2()
+                        .py_1p5()
                         .rounded_lg()
                         .bg(rgba(theme::p().danger_bg))
+                        .border_1()
+                        .border_color(rgba(theme::p().danger_border))
                         .text_xs()
                         .text_color(rgb(theme::p().danger))
                         .child(err),
@@ -1323,8 +1715,10 @@ impl EasyCatty {
             .when_some(self.ai.notice.clone(), |col, note| {
                 col.child(
                     div()
+                        .mx_3()
+                        .mb_1()
                         .px_3()
-                        .py_2()
+                        .py_1p5()
                         .rounded_lg()
                         .bg(rgba(theme::p().info_bg))
                         .text_xs()
@@ -1332,8 +1726,7 @@ impl EasyCatty {
                         .child(note),
                 )
             })
-            .child(self.ai_messages_list(cx))
-            .child(self.ai_input_bar(cx))
+            .child(self.ai_composer(ctx_lines, online_ready, cx))
     }
 }
 
