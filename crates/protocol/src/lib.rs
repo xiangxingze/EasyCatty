@@ -6,8 +6,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub mod files;
 #[cfg(windows)]
 pub mod pipe;
+pub mod tunnels;
 
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -81,6 +82,8 @@ pub struct Connection {
     pub target: Target,
     pub identity: Option<i64>,
     pub profile: Option<i64>,
+    #[serde(default)]
+    pub jump: Option<Target>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -119,6 +122,8 @@ pub enum Request {
     Browse(SessionId, files::Browse),
     Transfer(SessionId, files::Plan, bool),
     CancelTransfer(u64),
+    StartTunnel(SessionId, tunnels::Rule),
+    StopTunnel(u64),
     End,
 }
 
@@ -141,6 +146,7 @@ pub enum Credential {
 pub enum Update {
     Form(Option<Failure>),
     Password,
+    JumpPassword(Target),
     Layout(Vec<Tab>, Option<SessionId>),
     Folder(
         SessionId,
@@ -150,6 +156,8 @@ pub enum Update {
     ),
     Transfers(Vec<files::Transfer>),
     FileError(files::Problem),
+    Tunnels(Vec<tunnels::Tunnel>),
+    TunnelError(String),
     Disconnected(SessionId),
     Frame(SessionId, Screen),
 }

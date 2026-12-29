@@ -6,6 +6,7 @@ mod ssh;
 mod terminal;
 mod transfer;
 mod tray;
+mod tunnels;
 mod workspace;
 
 use anyhow::{Context, Result, ensure};

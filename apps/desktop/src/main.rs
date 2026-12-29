@@ -11,6 +11,7 @@ mod tabs;
 mod terminal;
 mod theme;
 mod transfers;
+mod tunnels;
 #[cfg(test)]
 mod ui_tests;
 pub(crate) mod vault;
@@ -55,10 +56,12 @@ enum Page {
     Maintenance,
     Identities,
     Snippets,
+    Tunnels,
     ImportSsh,
     PinChange(Target, Target),
     Waiting(&'static str),
     Password(Entity<InputState>),
+    JumpPassword(Target, Entity<InputState>),
     Terminal(Screen),
     Ending(&'static str),
     Closed(&'static str),
@@ -100,6 +103,9 @@ pub(crate) struct EasyCatty {
     jobs: Vec<protocol::files::Transfer>,
     queue_visible: bool,
     snippets_visible: bool,
+    tunnels: Vec<protocol::tunnels::Tunnel>,
+    tunnels_visible: bool,
+    tunnel_error: Option<String>,
     proposed: Option<(SessionId, protocol::files::Plan, bool)>,
 }
 
@@ -196,6 +202,9 @@ impl EasyCatty {
             jobs: vec![],
             queue_visible: false,
             snippets_visible: false,
+            tunnels: vec![],
+            tunnels_visible: false,
+            tunnel_error: None,
             proposed: None,
         }
     }
@@ -214,6 +223,9 @@ impl EasyCatty {
         self.proposed = None;
         self.queue_visible = false;
         self.snippets_visible = false;
+        self.tunnels.clear();
+        self.tunnels_visible = false;
+        self.tunnel_error = None;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -234,11 +246,13 @@ impl EasyCatty {
                 self.files = None;
                 self.proposed = None;
                 self.queue_visible = false;
+                self.tunnels_visible = false;
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
                 self.composition.clear();
                 self.reveal_active(window);
+                self.sync_tunnel_session();
                 if self.authenticating {
                     self.authenticating = false;
                     if self.current().is_some_and(|t| t.connection.is_some()) {
@@ -257,6 +271,16 @@ impl EasyCatty {
             }
             Update::FileError(problem) => {
                 self.error = Some(problem.message());
+                cx.notify();
+                return;
+            }
+            Update::Tunnels(list) => {
+                self.tunnels = list;
+                cx.notify();
+                return;
+            }
+            Update::TunnelError(msg) => {
+                self.tunnel_error = Some(msg);
                 cx.notify();
                 return;
             }
@@ -320,6 +344,15 @@ impl EasyCatty {
                 });
                 password.update(cx, |s, cx| s.focus(window, cx));
                 Page::Password(password)
+            }
+            Update::JumpPassword(jump_target) => {
+                let password = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .masked(true)
+                        .placeholder("输入跳板机登录凭据")
+                });
+                password.update(cx, |s, cx| s.focus(window, cx));
+                Page::JumpPassword(jump_target, password)
             }
             Update::Frame(id, screen) => {
                 if self.active != Some(id) {
@@ -452,6 +485,42 @@ impl EasyCatty {
         self.error = self.authenticate(false, cx).err();
         cx.notify();
     }
+
+    fn authenticate_jump(&mut self, saved: bool, cx: &mut Context<Self>) -> library::Result<()> {
+        let Page::JumpPassword(jump_target, input) = &self.page else {
+            return Ok(());
+        };
+        let jump_host = self.book.host_by_target(jump_target).cloned();
+        let key_path = jump_host
+            .as_ref()
+            .and_then(|h| self.book.identity_by_id(h.identity))
+            .map(|i| i.key_path.clone())
+            .unwrap_or_default();
+        let secret = if saved {
+            let h = jump_host.as_ref().ok_or("找不到跳板机主机记录。")?;
+            let sealed = self.book.library()?.secret(h)?;
+            vault::open(h, &sealed)?
+        } else {
+            input.read(cx).value().to_string()
+        };
+        if secret.is_empty() || secret.len() > 4096 {
+            return Err("请输入跳板机登录密码或私钥口令。");
+        }
+        let cred = if key_path.is_empty() {
+            protocol::Credential::Password(secret)
+        } else {
+            protocol::Credential::EncryptedKey {
+                path: key_path,
+                passphrase: secret,
+            }
+        };
+        self.submit(
+            Request::Authenticate(cred),
+            "正在认证跳板机并连接目标主机…",
+            cx,
+        );
+        Ok(())
+    }
 }
 
 fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
@@ -479,6 +548,10 @@ impl Render for EasyCatty {
         if self.proposed.is_some() || (self.queue_visible && matches!(self.page, Page::Terminal(_)))
         {
             let panel = self.transfer_panel(cx);
+            return self.shell(window, cx, panel).into_any_element();
+        }
+        if self.tunnels_visible && matches!(self.page, Page::Terminal(_)) {
+            let panel = self.terminal_tunnels_overlay(cx);
             return self.shell(window, cx, panel).into_any_element();
         }
         if let Some((id, text)) = &self.paste {
@@ -520,6 +593,11 @@ impl Render for EasyCatty {
                 .flex()
                 .child(self.nav_rail(cx))
                 .child(self.workspace_page("命令片段", self.snippets_panel(cx))),
+            Page::Tunnels => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.workspace_page("端口转发", self.tunnels_panel(cx))),
             Page::ImportSsh => div()
                 .size_full()
                 .flex()
@@ -590,6 +668,96 @@ impl Render for EasyCatty {
                                     .primary()
                                     .label("登录")
                                     .on_click(cx.listener(Self::login)),
+                            ),
+                    );
+                if let Some(error) = self.error {
+                    card = card.child(theme::alert(error));
+                }
+                Self::centered(card)
+            }
+            Page::JumpPassword(jump_target, password) => {
+                let jump_host = self.book.host_by_target(jump_target);
+                let key_mode = jump_host
+                    .and_then(|h| self.book.identity_by_id(h.identity))
+                    .is_some_and(|i| !i.key_path.is_empty());
+                let has_saved = jump_host.is_some_and(|h| h.remembered);
+                let mut card = theme::card_chrome(500.)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgba(theme::p().info_bg))
+                            .border_1()
+                            .border_color(rgba(theme::p().accent_border))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::p().info))
+                                    .child(theme::dot(theme::p().info))
+                                    .child("跳板机指纹已核实 · 第 1/2 步"),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_xs()
+                                    .text_color(rgb(theme::p().text))
+                                    .child(format!(
+                                        "{}@{}:{}",
+                                        jump_target.user, jump_target.host, jump_target.port
+                                    )),
+                            ),
+                    )
+                    .child(field(
+                        if key_mode {
+                            "跳板机私钥口令"
+                        } else {
+                            "跳板机登录密码"
+                        },
+                        password,
+                        0,
+                    ))
+                    .when(has_saved, |col| {
+                        col.child(
+                            div().flex().items_center().gap_2().child(
+                                Button::new("use-jump-saved")
+                                    .xsmall()
+                                    .label("使用跳板机已记凭据")
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.error = ui.authenticate_jump(true, cx).err();
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(theme::p().border_subtle))
+                            .flex()
+                            .justify_between()
+                            .child(Button::new("cancel-jump").small().label("返回").on_click(
+                                cx.listener(|ui, _, _, cx| {
+                                    ui.submit(Request::Cancel, "正在取消…", cx);
+                                }),
+                            ))
+                            .child(
+                                Button::new("login-jump")
+                                    .small()
+                                    .primary()
+                                    .label("认证跳板机并继续")
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.error = ui.authenticate_jump(false, cx).err();
+                                        cx.notify();
+                                    })),
                             ),
                     );
                 if let Some(error) = self.error {
@@ -822,6 +990,20 @@ impl EasyCatty {
                                             .child("认证身份"),
                                     )
                                     .child(self.identity_button(cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::p().text_muted))
+                                            .child("跳板机（Jump Host）"),
+                                    )
+                                    .child(self.jump_host_button(cx)),
                             )
                             .child(field("可信主机指纹", &self.pin, 3))
                             .child(

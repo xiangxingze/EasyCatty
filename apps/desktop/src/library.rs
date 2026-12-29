@@ -22,6 +22,7 @@ pub struct Host {
     pub recent: i64,
     pub identity: Option<i64>,
     pub remembered: bool,
+    pub jump_host: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -38,6 +39,13 @@ pub struct Snippet {
     pub name: String,
     pub category: String,
     pub command: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedTunnel {
+    pub id: i64,
+    pub name: String,
+    pub rule: protocol::tunnels::Rule,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,10 +126,10 @@ impl Library {
         let version: i32 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| READ)?;
-        if app != 1162040321 || !matches!(version, 1 | 2 | 3) {
+        if app != 1162040321 || !matches!(version, 1 | 2 | 3 | 4) {
             return Err(READ);
         }
-        if version < 3 {
+        if version < 4 {
             Self::migrate(&db, path)?.commit().map_err(|_| WRITE)?;
         }
         Ok(Self(db))
@@ -162,11 +170,24 @@ impl Library {
     );
     PRAGMA user_version = 3;";
 
+    const UPGRADE_V4: &str = "CREATE TABLE tunnel_rules(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        bind_host TEXT NOT NULL,
+        bind_port INTEGER NOT NULL,
+        target_host TEXT NOT NULL,
+        target_port INTEGER NOT NULL
+    );
+    ALTER TABLE hosts ADD COLUMN jump_host_id INTEGER;
+    PRAGMA user_version = 4;";
+
     fn create(db: &Connection) -> Result<()> {
         let tx = db.unchecked_transaction().map_err(|_| WRITE)?;
         tx.execute_batch(Self::SCHEMA_V1).map_err(|_| WRITE)?;
         tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
         tx.execute_batch(Self::UPGRADE_V3).map_err(|_| WRITE)?;
+        tx.execute_batch(Self::UPGRADE_V4).map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
 
@@ -200,6 +221,9 @@ impl Library {
         if version < 3 {
             tx.execute_batch(Self::UPGRADE_V3).map_err(|_| WRITE)?;
         }
+        if version < 4 {
+            tx.execute_batch(Self::UPGRADE_V4).map_err(|_| WRITE)?;
+        }
         Ok(tx)
     }
 
@@ -207,7 +231,7 @@ impl Library {
         let mut statement = self
             .0
             .prepare(
-                "SELECT id,name,address,port,username,pin,group_name,tags,favorite,recent,identity_id,protected IS NOT NULL
+                "SELECT id,name,address,port,username,pin,group_name,tags,favorite,recent,identity_id,protected IS NOT NULL,jump_host_id
              FROM hosts ORDER BY favorite DESC,name COLLATE NOCASE,address,port,username,id",
             )
             .map_err(|_| READ)?;
@@ -228,6 +252,7 @@ impl Library {
                     recent: row.get(9)?,
                     identity: row.get(10)?,
                     remembered: row.get(11)?,
+                    jump_host: row.get(12)?,
                 })
             })
             .map_err(|_| READ)?
@@ -286,14 +311,29 @@ impl Library {
                 return Err("身份缺失或用户名不匹配，请重新选择身份。");
             }
         }
+        if let Some(jump_id) = h.jump_host {
+            if h.id != 0 && jump_id == h.id {
+                return Err("主机不能将自身设为跳板机。");
+            }
+        }
         let values = params![
-            h.name, t.host, t.port, t.user, t.pin, h.group, h.tags, h.favorite, h.identity, h.id
+            h.name,
+            t.host,
+            t.port,
+            t.user,
+            t.pin,
+            h.group,
+            h.tags,
+            h.favorite,
+            h.identity,
+            h.jump_host,
+            h.id
         ];
         let id = if h.id == 0 {
             tx.execute(
-                "INSERT INTO hosts(name,address,port,username,pin,group_name,tags,favorite,identity_id)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                &values[..9],
+                "INSERT INTO hosts(name,address,port,username,pin,group_name,tags,favorite,identity_id,jump_host_id)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                &values[..10],
             )
             .map_err(|_| WRITE)?;
             tx.last_insert_rowid()
@@ -301,9 +341,9 @@ impl Library {
             let changed = tx
                 .execute(
                     "UPDATE hosts SET name=?1,address=?2,port=?3,username=?4,pin=?5,
-                 group_name=?6,tags=?7,favorite=?8,identity_id=?9,
+                 group_name=?6,tags=?7,favorite=?8,identity_id=?9,jump_host_id=?10,
                  protected=CASE WHEN address COLLATE BINARY=?2 AND port=?3 AND username=?4
-                    AND pin=?5 AND identity_id IS ?9 THEN protected END WHERE id=?10",
+                    AND pin=?5 AND identity_id IS ?9 THEN protected END WHERE id=?11",
                     values,
                 )
                 .map_err(|_| WRITE)?;
@@ -426,6 +466,10 @@ impl Library {
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {
+        let _ = self.0.execute(
+            "UPDATE hosts SET jump_host_id=NULL WHERE jump_host_id=?1",
+            [id],
+        );
         self.0
             .execute("DELETE FROM hosts WHERE id=?1", [id])
             .map_err(|_| WRITE)?;
@@ -500,6 +544,98 @@ impl Library {
             .map_err(|_| WRITE)?;
         Ok(())
     }
+
+    pub fn tunnel_rules(&self) -> Result<Vec<SavedTunnel>> {
+        let mut q = self
+            .0
+            .prepare(
+                "SELECT id,name,mode,bind_host,bind_port,target_host,target_port
+                 FROM tunnel_rules ORDER BY name COLLATE NOCASE,id",
+            )
+            .map_err(|_| READ)?;
+        q.query_map([], |r| {
+            let mode_str: String = r.get(2)?;
+            let mode = protocol::tunnels::Mode::from_str(&mode_str)
+                .unwrap_or(protocol::tunnels::Mode::Local);
+            Ok(SavedTunnel {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                rule: protocol::tunnels::Rule {
+                    mode,
+                    bind_host: r.get(3)?,
+                    bind_port: r.get(4)?,
+                    target_host: r.get(5)?,
+                    target_port: r.get(6)?,
+                },
+            })
+        })
+        .map_err(|_| READ)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|_| READ)
+    }
+
+    pub fn save_tunnel_rule(
+        &self,
+        id: i64,
+        name: &str,
+        rule: &protocol::tunnels::Rule,
+    ) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 128 {
+            return Err("请填写 1–128 字节的规则名称。");
+        }
+        rule.validate()?;
+        let (target_host, target_port) = if rule.mode == protocol::tunnels::Mode::Dynamic {
+            ("", 0u16)
+        } else {
+            (rule.target_host.as_str(), rule.target_port)
+        };
+        if id == 0 {
+            self.0
+                .execute(
+                    "INSERT INTO tunnel_rules(name,mode,bind_host,bind_port,target_host,target_port)
+                     VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        name,
+                        rule.mode.as_str(),
+                        rule.bind_host,
+                        rule.bind_port,
+                        target_host,
+                        target_port
+                    ],
+                )
+                .map_err(|_| WRITE)?;
+            Ok(self.0.last_insert_rowid())
+        } else {
+            let n = self
+                .0
+                .execute(
+                    "UPDATE tunnel_rules SET name=?1,mode=?2,bind_host=?3,bind_port=?4,
+                     target_host=?5,target_port=?6 WHERE id=?7",
+                    params![
+                        name,
+                        rule.mode.as_str(),
+                        rule.bind_host,
+                        rule.bind_port,
+                        target_host,
+                        target_port,
+                        id
+                    ],
+                )
+                .map_err(|_| WRITE)?;
+            if n == 0 {
+                return Err("未找到要更新的转发规则。");
+            }
+            Ok(id)
+        }
+    }
+
+    pub fn remove_tunnel_rule(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM tunnel_rules WHERE id=?1", [id])
+            .map_err(|_| WRITE)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -521,6 +657,7 @@ mod tests {
             recent: 0,
             identity: None,
             remembered: false,
+            jump_host: None,
         }
     }
 
@@ -824,5 +961,44 @@ mod tests {
         assert!(db.save_snippet(0, "", "", "echo hi").is_err());
         db.remove_snippet(id).unwrap();
         assert!(db.snippets().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tunnel_rules_and_jump_host_persist_across_v3_migration() {
+        use protocol::tunnels::{Mode, Rule};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v3.sqlite3");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(Library::SCHEMA_V1).unwrap();
+        raw.execute_batch(Library::UPGRADE).unwrap();
+        raw.execute_batch(Library::UPGRADE_V3).unwrap();
+        drop(raw);
+
+        let db = Library::open(&path).unwrap();
+        let jump_id = db.save(&sample(1), false).unwrap();
+        let mut inner = sample(2);
+        inner.jump_host = Some(jump_id);
+        let inner_id = db.save(&inner, false).unwrap();
+        assert_eq!(
+            db.hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == inner_id)
+                .unwrap()
+                .jump_host,
+            Some(jump_id)
+        );
+        let rule = Rule {
+            mode: Mode::Local,
+            bind_host: "127.0.0.1".into(),
+            bind_port: 18080,
+            target_host: "127.0.0.1".into(),
+            target_port: 8080,
+        };
+        let tid = db.save_tunnel_rule(0, "本地 Web 映射", &rule).unwrap();
+        assert_eq!(db.tunnel_rules().unwrap().len(), 1);
+        assert_eq!(db.tunnel_rules().unwrap()[0].rule, rule);
+        db.remove_tunnel_rule(tid).unwrap();
+        assert!(db.tunnel_rules().unwrap().is_empty());
     }
 }

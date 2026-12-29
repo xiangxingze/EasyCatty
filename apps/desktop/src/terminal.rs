@@ -184,7 +184,11 @@ impl EasyCatty {
     }
 
     pub fn input(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.paste.is_some() || self.queue_visible || self.proposed.is_some() {
+        if self.paste.is_some()
+            || self.queue_visible
+            || self.tunnels_visible
+            || self.proposed.is_some()
+        {
             return;
         }
         if self.selection.take().is_some() {
@@ -481,6 +485,29 @@ impl EasyCatty {
                             ui.focus.focus(w);
                             cx.notify();
                         })))
+                    })
+                    .when(online && !frame.demo && !is_local, |bar| {
+                        let count = self
+                            .tunnels
+                            .iter()
+                            .filter(|t| Some(t.session) == self.active)
+                            .count();
+                        bar.child(
+                            Button::new("terminal-tunnels")
+                                .xsmall()
+                                .label(if count > 0 {
+                                    format!("转发 ({count})")
+                                } else {
+                                    "转发".into()
+                                })
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.error = None;
+                                    ui.tunnel_error = None;
+                                    ui.sync_tunnel_session();
+                                    ui.tunnels_visible = true;
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when(online && !frame.demo && !is_local, |bar| {
                         let btn = Button::new("sftp")

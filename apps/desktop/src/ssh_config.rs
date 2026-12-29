@@ -316,6 +316,7 @@ impl EasyCatty {
                 recent: 0,
                 identity: None,
                 remembered: false,
+                jump_host: None,
             };
             match self.book.library().and_then(|db| db.save(&host, false)) {
                 Ok(_) => imported += 1,

@@ -476,6 +476,7 @@ impl EasyCatty {
             Close::Window => {
                 let jobs = self.jobs.iter().filter(|t| t.state.active()).count();
                 let count = self.tabs.iter().filter(|t| t.online).count();
+                let tunnels = self.tunnels.len();
                 panel = panel
                     .child(
                         div()
@@ -497,10 +498,17 @@ impl EasyCatty {
                                 format!("{jobs} 个活动传输"),
                                 theme::p().info,
                                 theme::p().info_bg,
-                            )),
+                            ))
+                            .when(tunnels > 0, |row| {
+                                row.child(theme::pill(
+                                    format!("{tunnels} 条端口转发"),
+                                    theme::p().success_text,
+                                    theme::p().success_bg,
+                                ))
+                            }),
                     )
                     .child(div().text_sm().text_color(rgb(theme::p().text_muted)).child(
-                        "保留时会话与传输将在后台继续；全部退出将断开所有连接并中断未完成的传输。",
+                        "保留时会话、传输与端口转发将在后台继续；全部退出将断开所有连接并停止隧道。",
                     ))
                     .child(
                         Button::new("detach")

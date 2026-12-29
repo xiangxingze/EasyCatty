@@ -29,6 +29,7 @@ pub(super) struct Book {
     removing: Option<i64>,
     pub remember: bool,
     pub pending: Option<Vec<u8>>,
+    pub jump_host: Option<i64>,
     pub snippets: Vec<library::Snippet>,
     pub editing_snippet: i64,
     pub snippet_name: Entity<InputState>,
@@ -37,6 +38,15 @@ pub(super) struct Book {
     pub import_entries: Vec<ssh_config::ImportedHost>,
     pub import_source: Option<String>,
     pub import_notice: Option<String>,
+    pub tunnel_rules: Vec<library::SavedTunnel>,
+    pub editing_tunnel: i64,
+    pub tunnel_mode: protocol::tunnels::Mode,
+    pub tunnel_session: Option<SessionId>,
+    pub tunnel_name: Entity<InputState>,
+    pub tunnel_bind_host: Entity<InputState>,
+    pub tunnel_bind_port: Entity<InputState>,
+    pub tunnel_target_host: Entity<InputState>,
+    pub tunnel_target_port: Entity<InputState>,
 }
 
 impl Book {
@@ -86,6 +96,7 @@ impl Book {
             removing: None,
             remember: false,
             pending: None,
+            jump_host: None,
             identity_name: cx.new(|cx| InputState::new(window, cx).placeholder("例如：测试环境")),
             identity_user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
             key_path: cx.new(|cx| {
@@ -106,6 +117,16 @@ impl Book {
             import_entries: Vec::new(),
             import_source: None,
             import_notice: None,
+            tunnel_rules: Vec::new(),
+            editing_tunnel: 0,
+            tunnel_mode: protocol::tunnels::Mode::Local,
+            tunnel_session: None,
+            tunnel_name: cx
+                .new(|cx| InputState::new(window, cx).placeholder("例如：本地映射数据库")),
+            tunnel_bind_host: cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1")),
+            tunnel_bind_port: cx.new(|cx| InputState::new(window, cx).placeholder("18080")),
+            tunnel_target_host: cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1")),
+            tunnel_target_port: cx.new(|cx| InputState::new(window, cx).placeholder("8080")),
         };
         book.load(db);
         book
@@ -117,6 +138,7 @@ impl Book {
             self.rows.clear();
             self.identities.clear();
             self.snippets.clear();
+            self.tunnel_rules.clear();
             self.db = Err(e);
         }
     }
@@ -129,7 +151,25 @@ impl Book {
         self.rows = self.library()?.hosts()?;
         self.identities = self.library()?.identities()?;
         self.snippets = self.library()?.snippets()?;
+        self.tunnel_rules = self.library()?.tunnel_rules()?;
         Ok(())
+    }
+
+    pub fn jump_target(&self) -> Option<Target> {
+        let id = self.jump_host?;
+        self.rows
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| h.target.clone())
+    }
+
+    pub fn host_by_target(&self, target: &Target) -> Option<&Host> {
+        self.rows.iter().find(|h| h.target == *target)
+    }
+
+    pub fn identity_by_id(&self, id: Option<i64>) -> Option<&Identity> {
+        let id = id?;
+        self.identities.iter().find(|i| i.id == id)
     }
 
     pub fn hosts_slice(&self) -> &[Host] {
@@ -202,6 +242,7 @@ impl EasyCatty {
             target,
             identity: self.book.identity,
             profile,
+            jump: self.book.jump_target(),
         }
     }
 
@@ -250,6 +291,82 @@ impl EasyCatty {
         }
     }
 
+    pub fn jump_host_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let candidates: Vec<i64> = self
+            .book
+            .rows
+            .iter()
+            .filter(|h| h.id != self.book.selected)
+            .map(|h| h.id)
+            .collect();
+        let current = self
+            .book
+            .jump_host
+            .and_then(|id| self.book.rows.iter().find(|h| h.id == id));
+        let (label, color) = match current {
+            Some(h) => (
+                format!("经跳板 · {} ({})", h.name, h.target.host),
+                theme::p().text,
+            ),
+            None => ("直连（点击选择跳板机）".to_owned(), theme::p().text_muted),
+        };
+        div()
+            .id("cycle-jump-host")
+            .h(px(34.))
+            .px_3()
+            .rounded_lg()
+            .bg(rgb(theme::p().input_bg))
+            .border_1()
+            .border_color(rgb(theme::p().border))
+            .hover(|s| s.bg(rgb(theme::p().elevated)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icons::icon(
+                        "plug",
+                        14.,
+                        if current.is_some() {
+                            theme::p().accent_text
+                        } else {
+                            theme::p().text_muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(color))
+                            .child(label),
+                    ),
+            )
+            .child(icons::icon("chevron-right", 14., theme::p().text_dim))
+            .on_click(cx.listener(move |ui, _, _, cx| {
+                if candidates.is_empty() {
+                    ui.book.jump_host = None;
+                } else {
+                    ui.book.jump_host = match ui.book.jump_host {
+                        None => Some(candidates[0]),
+                        Some(cur) => candidates
+                            .iter()
+                            .position(|&id| id == cur)
+                            .and_then(|pos| candidates.get(pos + 1).copied()),
+                    };
+                }
+                cx.notify();
+            }))
+    }
+
     pub fn select_host(&mut self, id: i64, w: &mut Window, cx: &mut Context<Self>) {
         self.book.selected = id;
         self.book.quick = false;
@@ -257,6 +374,7 @@ impl EasyCatty {
         self.error = None;
         self.book.favorite = self.book.selected().is_some_and(|h| h.favorite);
         self.book.identity = self.book.selected().and_then(|h| h.identity);
+        self.book.jump_host = self.book.selected().and_then(|h| h.jump_host);
         let h = self.book.selected();
         let port = h.map(|h| h.target.port).unwrap_or(22).to_string();
         for (field, value) in [
@@ -292,6 +410,7 @@ impl EasyCatty {
             recent: 0,
             identity: self.book.identity,
             remembered: false,
+            jump_host: self.book.jump_host,
         };
         let db = self.book.library()?;
         let id = db.save(&h, quick)?;
@@ -691,6 +810,22 @@ impl EasyCatty {
                             matches!(self.page, Page::Snippets) && !self.queue_visible,
                         )
                         .on_click(cx.listener(|ui, _, _, cx| ui.open_snippets(cx))),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-tunnels",
+                            "plug",
+                            "端口转发",
+                            if !self.tunnels.is_empty() {
+                                Some(self.tunnels.len().to_string())
+                            } else if !book.tunnel_rules.is_empty() {
+                                Some(book.tunnel_rules.len().to_string())
+                            } else {
+                                None
+                            },
+                            matches!(self.page, Page::Tunnels) && !self.queue_visible,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| ui.open_tunnels(cx))),
                     )
                     .child(
                         nav_row(
@@ -1333,6 +1468,9 @@ impl EasyCatty {
                 theme::p().success_text,
                 theme::p().success_bg,
             ));
+        }
+        if h.jump_host.is_some() {
+            chips = chips.child(theme::pill("经跳板", theme::p().info, theme::p().info_bg));
         }
         div()
             .id(("host", id as usize))

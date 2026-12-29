@@ -181,6 +181,7 @@ fn reopened_library_requires_verified_target_and_explicit_use(cx: &mut TestAppCo
             favorite: false,
             group: String::new(),
             tags: String::new(),
+            jump_host: None,
         };
         h.id = db.save(&h, false).unwrap();
         db.store_secret(&h, Some(&super::vault::seal(&h, "test-value").unwrap()))
@@ -527,6 +528,7 @@ fn sftp_rejects_stale_folders_and_paths_do_not_enter_the_shell(cx: &mut TestAppC
                     target,
                     identity: None,
                     profile: None,
+                    jump: None,
                 }),
             };
             ui.apply(Update::Layout(vec![tab], Some(1)), w, cx);
@@ -600,6 +602,7 @@ fn transfer_needs_two_open_folders_and_a_fresh_confirmation(cx: &mut TestAppCont
                     target: target.clone(),
                     identity: None,
                     profile: None,
+                    jump: None,
                 }),
             };
             ui.apply(Update::Layout(vec![tab], Some(1)), w, cx);

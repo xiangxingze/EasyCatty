@@ -103,6 +103,7 @@ impl Library {
                 recent: 0,
                 identity: None,
                 remembered: false,
+                jump_host: None,
             })?;
             if p.rebind {
                 // Auto-generated identity IDs start at 1. Never reuse a foreign ID.

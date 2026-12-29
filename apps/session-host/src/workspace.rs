@@ -28,6 +28,7 @@ pub struct Workspace {
     active: Option<SessionId>,
     next: SessionId,
     transfers: crate::transfer::Queue,
+    tunnels: crate::tunnels::Manager,
 }
 
 impl Workspace {
@@ -112,6 +113,7 @@ impl Workspace {
     }
 
     fn close(&mut self, id: SessionId) {
+        self.tunnels.stop_for_session(id);
         if let Some(i) = self.sessions.iter().position(|s| s.tab.id == id) {
             self.sessions.remove(i);
             if self.active == Some(id) {
@@ -154,12 +156,24 @@ impl Workspace {
             let mut tick = time::interval(Duration::from_millis(16));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             // An unauthenticated connection belongs only to this UI attachment.
-            let mut pending = None;
+            enum Pending {
+                Jump {
+                    connection: Connection,
+                    verified: ssh::Verified,
+                },
+                Target {
+                    connection: Connection,
+                    verified: ssh::Verified,
+                    jump_handle: Option<Arc<russh::client::Handle<ssh::ServerPin>>>,
+                },
+            }
+            let mut pending: Option<Pending> = None;
             let mut folders = tokio::task::JoinSet::<Update>::new();
             let mut layout = true;
             let mut progress = time::interval(Duration::from_millis(200));
             progress.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             let mut previous = Vec::new();
+            let mut previous_tunnels = Vec::new();
             loop {
                 if layout {
                     layout = false;
@@ -176,12 +190,16 @@ impl Workspace {
                     } else {
                         protocol::send(&mut writer, &Update::Form(None)).await?;
                     }
+                    let tunnels = self.tunnels.snapshot();
+                    previous_tunnels = tunnels.clone();
+                    protocol::send(&mut writer, &Update::Tunnels(tunnels)).await?;
                 }
                 let request = tokio::select! {
                     _=tick.tick()=>{
                         for s in &mut self.sessions {
                             if s.tab.online && s.worker.is_finished(){
                                 s.tab.online=false;
+                                self.tunnels.stop_for_session(s.tab.id);
                                 protocol::send(&mut writer,&Update::Disconnected(s.tab.id)).await?;
                             }
                         }
@@ -198,6 +216,11 @@ impl Workspace {
                         if jobs!=previous {
                             previous=jobs.clone();
                             protocol::send(&mut writer,&Update::Transfers(jobs)).await?;
+                        }
+                        let tunnels=self.tunnels.snapshot();
+                        if tunnels!=previous_tunnels {
+                            previous_tunnels=tunnels.clone();
+                            protocol::send(&mut writer,&Update::Tunnels(tunnels)).await?;
                         }
                         continue;
                     }
@@ -269,6 +292,27 @@ impl Workspace {
                         self.transfers.cancel(id);
                         progress.reset_immediately();
                     }
+                    Request::StartTunnel(id, rule) => {
+                        let info = self
+                            .sessions
+                            .iter()
+                            .find(|s| s.tab.id == id && s.tab.online)
+                            .and_then(|s| Some((s.tab.label().to_owned(), s.transport.clone()?)));
+                        let res = match info {
+                            Some((label, transport)) => {
+                                self.tunnels.start(id, label, transport, rule).await
+                            }
+                            None => Err("所选 SSH 会话未在线或不支持端口转发。".into()),
+                        };
+                        if let Err(msg) = res {
+                            protocol::send(&mut writer, &Update::TunnelError(msg)).await?;
+                        }
+                        progress.reset_immediately();
+                    }
+                    Request::StopTunnel(id) => {
+                        self.tunnels.stop(id);
+                        progress.reset_immediately();
+                    }
                     Request::New => {
                         pending = None;
                         self.active = None;
@@ -301,23 +345,112 @@ impl Workspace {
                         layout = true;
                     }
                     Request::Connect(connection) if self.active.is_none() && pending.is_none() => {
-                        match ssh::Verified::connect(connection.target.clone()).await {
-                            Ok(verified) => {
-                                pending = Some((connection, verified));
-                                protocol::send(&mut writer, &Update::Password).await?;
+                        if let Some(jump) = connection.jump.clone() {
+                            let reuse = self
+                                .sessions
+                                .iter()
+                                .find(|s| {
+                                    s.tab.online
+                                        && s.tab
+                                            .connection
+                                            .as_ref()
+                                            .is_some_and(|c| c.target == jump)
+                                })
+                                .and_then(|s| s.transport.clone());
+                            if let Some(transport) = reuse {
+                                match ssh::Verified::connect_via(
+                                    &transport,
+                                    connection.target.clone(),
+                                )
+                                .await
+                                {
+                                    Ok(verified) => {
+                                        pending = Some(Pending::Target {
+                                            connection,
+                                            verified,
+                                            jump_handle: None,
+                                        });
+                                        protocol::send(&mut writer, &Update::Password).await?;
+                                    }
+                                    Err(e) => {
+                                        protocol::send(&mut writer, &Update::Form(Some(e))).await?
+                                    }
+                                }
+                            } else {
+                                match ssh::Verified::connect(jump.clone()).await {
+                                    Ok(verified) => {
+                                        pending = Some(Pending::Jump {
+                                            connection,
+                                            verified,
+                                        });
+                                        protocol::send(&mut writer, &Update::JumpPassword(jump))
+                                            .await?;
+                                    }
+                                    Err(e) => {
+                                        protocol::send(&mut writer, &Update::Form(Some(e))).await?
+                                    }
+                                }
                             }
-                            Err(e) => protocol::send(&mut writer, &Update::Form(Some(e))).await?,
+                        } else {
+                            match ssh::Verified::connect(connection.target.clone()).await {
+                                Ok(verified) => {
+                                    pending = Some(Pending::Target {
+                                        connection,
+                                        verified,
+                                        jump_handle: None,
+                                    });
+                                    protocol::send(&mut writer, &Update::Password).await?;
+                                }
+                                Err(e) => {
+                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?
+                                }
+                            }
                         }
                     }
                     Request::Authenticate(credential) => {
-                        let (connection, verified) =
-                            pending.take().ok_or(io::ErrorKind::InvalidData)?;
-                        match verified.login(credential).await {
-                            Ok(session) => {
-                                self.open(Some((connection, session)));
-                                layout = true;
-                            }
-                            Err(e) => protocol::send(&mut writer, &Update::Form(Some(e))).await?,
+                        match pending.take().ok_or(io::ErrorKind::InvalidData)? {
+                            Pending::Jump {
+                                connection,
+                                verified,
+                            } => match verified.authenticate_jump(credential).await {
+                                Ok((jump_handle, transport)) => {
+                                    match ssh::Verified::connect_via(
+                                        &transport,
+                                        connection.target.clone(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(target_verified) => {
+                                            pending = Some(Pending::Target {
+                                                connection,
+                                                verified: target_verified,
+                                                jump_handle: Some(jump_handle),
+                                            });
+                                            protocol::send(&mut writer, &Update::Password).await?;
+                                        }
+                                        Err(e) => {
+                                            protocol::send(&mut writer, &Update::Form(Some(e)))
+                                                .await?;
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?;
+                                }
+                            },
+                            Pending::Target {
+                                connection,
+                                verified,
+                                jump_handle,
+                            } => match verified.login_with_jump(credential, jump_handle).await {
+                                Ok(session) => {
+                                    self.open(Some((connection, session)));
+                                    layout = true;
+                                }
+                                Err(e) => {
+                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?;
+                                }
+                            },
                         }
                     }
                     Request::Cancel => {

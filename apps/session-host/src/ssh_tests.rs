@@ -7,7 +7,22 @@ use russh::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Echo(Arc<AtomicUsize>, Option<russh::keys::PublicKey>);
+struct Echo {
+    auth: Arc<AtomicUsize>,
+    public: Option<russh::keys::PublicKey>,
+    shell: Option<ChannelId>,
+}
+
+impl Echo {
+    fn new(auth: Arc<AtomicUsize>, public: Option<russh::keys::PublicKey>) -> Self {
+        Self {
+            auth,
+            public,
+            shell: None,
+        }
+    }
+}
+
 impl server::Handler for Echo {
     type Error = russh::Error;
 
@@ -16,7 +31,7 @@ impl server::Handler for Echo {
         _: &str,
         password: &str,
     ) -> Result<server::Auth, Self::Error> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.auth.fetch_add(1, Ordering::Relaxed);
         Ok(if password == "fixture" {
             server::Auth::Accept
         } else {
@@ -29,8 +44,8 @@ impl server::Handler for Echo {
         _: &str,
         key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth, Self::Error> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(if self.1.as_ref() == Some(key.public_key) {
+        self.auth.fetch_add(1, Ordering::Relaxed);
+        Ok(if self.public.as_ref() == Some(key.public_key) {
             server::Auth::Accept
         } else {
             server::Auth::reject()
@@ -39,10 +54,11 @@ impl server::Handler for Echo {
 
     async fn channel_open_session(
         &mut self,
-        _: Channel<server::Msg>,
+        channel: Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        self.shell = Some(channel.id());
         reply.accept().await;
         Ok(())
     }
@@ -77,7 +93,79 @@ impl server::Handler for Echo {
         bytes: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        session.data(id, bytes.to_vec())
+        if self.shell == Some(id) {
+            session.data(id, bytes.to_vec())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<server::Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let host = host_to_connect.to_owned();
+        let port = port_to_connect as u16;
+        match tokio::net::TcpStream::connect((host, port)).await {
+            Ok(mut upstream) => {
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                });
+            }
+            Err(_) => {
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        let bind = format!("{}:{}", address, *port);
+        let Ok(listener) = tokio::net::TcpListener::bind(&bind).await else {
+            return Ok(false);
+        };
+        let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        *port = u32::from(bound_port);
+        let handle = session.handle();
+        let addr = address.to_owned();
+        tokio::spawn(async move {
+            if let Ok((mut incoming, peer)) = listener.accept().await
+                && let Ok(ch) = handle
+                    .channel_open_forwarded_tcpip(
+                        addr,
+                        u32::from(bound_port),
+                        peer.ip().to_string(),
+                        u32::from(peer.port()),
+                    )
+                    .await
+            {
+                let mut stream = ch.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut incoming, &mut stream).await;
+            }
+        });
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        _port: u32,
+        _session: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
     }
 }
 
@@ -96,14 +184,18 @@ async fn handshake(
     config.keys.push(key);
     let (local, peer) = tokio::io::duplex(65536);
     tokio::spawn(async move {
-        if let Ok(session) = server::run_stream(Arc::new(config), peer, Echo(auth, public)).await {
+        if let Ok(session) =
+            server::run_stream(Arc::new(config), peer, Echo::new(auth, public)).await
+        {
             let _ = session.await;
         }
     });
+    let (handler, remote_forwards) = ServerPin::new(pin);
     let connection =
-        client::connect_stream(Arc::new(client::Config::default()), local, ServerPin(pin)).await?;
+        client::connect_stream(Arc::new(client::Config::default()), local, handler).await?;
     Ok(Verified {
         connection,
+        remote_forwards,
         user: "fixture".into(),
     })
 }
@@ -174,7 +266,7 @@ async fn lost_tcp_connection_ends_session_without_relogin() {
     let _server = server::run_stream(
         Arc::new(cfg),
         TcpStream::from_std(sock).unwrap(),
-        Echo(auth.clone(), None),
+        Echo::new(auth.clone(), None),
     )
     .await
     .unwrap();
@@ -217,6 +309,192 @@ async fn silent_tcp_peer_times_out() {
     let connecting = tokio::spawn(Verified::connect(target));
     let (_socket, _) = listener.accept().await.unwrap();
     assert!(matches!(connecting.await.unwrap(), Err(Failure::Timeout)));
+}
+
+#[tokio::test]
+async fn tunnels_local_socks5_remote_and_jump_host_work_end_to_end() {
+    use protocol::tunnels::{Mode, Rule};
+    use std::net::Ipv4Addr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    // 1. Local TCP echo service for -L / -D / -R tests
+    let echo_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = echo_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                if let Ok(n) = s.read(&mut buf).await
+                    && n > 0
+                {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            });
+        }
+    });
+
+    // 2. Bastion SSH session
+    let auth = Arc::new(AtomicUsize::new(0));
+    let verified = handshake(true, auth.clone(), None).await.unwrap();
+    let bastion = verified
+        .login(Credential::Password("fixture".into()))
+        .await
+        .unwrap_or_else(|_| panic!("bastion login failed"));
+    let transport = bastion.transport();
+    let mut mgr = crate::tunnels::Manager::default();
+
+    // 3. Test -L Local Forward
+    let free_l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let l_port = free_l.local_addr().unwrap().port();
+    drop(free_l);
+    let l_id = mgr
+        .start(
+            1,
+            "bastion".into(),
+            transport.clone(),
+            Rule {
+                mode: Mode::Local,
+                bind_host: "127.0.0.1".into(),
+                bind_port: l_port,
+                target_host: "127.0.0.1".into(),
+                target_port: echo_port,
+            },
+        )
+        .await
+        .unwrap();
+    {
+        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, l_port))
+            .await
+            .unwrap();
+        c.write_all(b"hello-L").await.unwrap();
+        let mut buf = [0u8; 7];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello-L");
+    }
+
+    // 4. Test -D SOCKS5 Dynamic Proxy
+    let free_d = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let d_port = free_d.local_addr().unwrap().port();
+    drop(free_d);
+    let d_id = mgr
+        .start(
+            1,
+            "bastion".into(),
+            transport.clone(),
+            Rule {
+                mode: Mode::Dynamic,
+                bind_host: "127.0.0.1".into(),
+                bind_port: d_port,
+                target_host: String::new(),
+                target_port: 0,
+            },
+        )
+        .await
+        .unwrap();
+    {
+        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, d_port))
+            .await
+            .unwrap();
+        c.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut reply = [0u8; 2];
+        c.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, [0x05, 0x00]);
+        let mut req = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        req.extend_from_slice(&echo_port.to_be_bytes());
+        c.write_all(&req).await.unwrap();
+        let mut resp = [0u8; 10];
+        c.read_exact(&mut resp).await.unwrap();
+        assert_eq!(resp[1], 0x00);
+        c.write_all(b"hello-D").await.unwrap();
+        let mut buf = [0u8; 7];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello-D");
+    }
+
+    // 5. Test -R Remote Forward
+    let free_r = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let r_port = free_r.local_addr().unwrap().port();
+    drop(free_r);
+    let r_id = mgr
+        .start(
+            1,
+            "bastion".into(),
+            transport.clone(),
+            Rule {
+                mode: Mode::Remote,
+                bind_host: "127.0.0.1".into(),
+                bind_port: r_port,
+                target_host: "127.0.0.1".into(),
+                target_port: echo_port,
+            },
+        )
+        .await
+        .unwrap();
+    {
+        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, r_port))
+            .await
+            .unwrap();
+        c.write_all(b"hello-R").await.unwrap();
+        let mut buf = [0u8; 7];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello-R");
+    }
+
+    let snap = mgr.snapshot();
+    assert_eq!(snap.len(), 3);
+    assert!(snap.iter().all(|t| t.total_conns >= 1));
+    assert!(mgr.stop(l_id));
+    assert!(mgr.stop(d_id));
+    assert!(mgr.stop(r_id));
+    assert!(mgr.snapshot().is_empty());
+
+    // 6. Test Jump Host (connect_via over bastion direct-tcpip to inner SSH server)
+    let inner_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let inner_port = inner_listener.local_addr().unwrap().port();
+    let inner_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let inner_pin = inner_key
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    let mut inner_cfg = server::Config::default();
+    inner_cfg.keys.push(inner_key);
+    let inner_auth = Arc::new(AtomicUsize::new(0));
+    let inner_auth_bg = inner_auth.clone();
+    tokio::spawn(async move {
+        if let Ok((sock, _)) = inner_listener.accept().await
+            && let Ok(sess) =
+                server::run_stream(Arc::new(inner_cfg), sock, Echo::new(inner_auth_bg, None)).await
+        {
+            let _ = sess.await;
+        }
+    });
+
+    let inner_verified = Verified::connect_via(
+        &transport,
+        Target {
+            host: "127.0.0.1".into(),
+            port: inner_port,
+            user: "fixture".into(),
+            pin: inner_pin,
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("connect_via failed: {e:?}"));
+    let mut inner_session = inner_verified
+        .login(Credential::Password("fixture".into()))
+        .await
+        .unwrap_or_else(|_| panic!("inner login failed"));
+    inner_session
+        .channel
+        .data_bytes("跳板验证".as_bytes())
+        .await
+        .unwrap();
+    let Some(ChannelMsg::Data { data }) = inner_session.channel.wait().await else {
+        panic!("no jump echo")
+    };
+    assert_eq!(&data[..], "跳板验证".as_bytes());
+    assert_eq!(inner_auth.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
