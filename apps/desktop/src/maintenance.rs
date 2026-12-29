@@ -39,19 +39,19 @@ impl EasyCatty {
 
     pub fn maintenance(&self, cx: &mut Context<Self>) -> Div {
         let mut backup = theme::section_card()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(theme::p().surface))
             .child(theme::section_label("主机库备份与恢复"))
             .child(
                 div()
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
+                    .bg(rgb(theme::p().canvas))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .font_family("Consolas")
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
+                    .text_color(rgb(theme::p().text_muted))
                     .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
             );
         if let Err(reason) = self.book.library() {
@@ -60,13 +60,13 @@ impl EasyCatty {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
+                        .text_color(rgb(theme::p().text_muted))
                         .child("主机库未打开，已暂停新登录。先检查剩余空间、文件权限和程序版本，再重试。"),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_DIM))
+                        .text_color(rgb(theme::p().text_dim))
                         .child("仍失败？退出程序，另存整个资料目录。在原位置复制迁移前的 before-migration-*.sqlite3 为 library.sqlite3，保留原文件和日志在另存目录。不要用空库覆盖原库。"),
                 )
                 .child(
@@ -82,13 +82,13 @@ impl EasyCatty {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
+                        .text_color(rgb(theme::p().text_muted))
                         .child("hosts.json 含地址、用户名、指纹和标签，请妥善保管。不会导出凭据、身份或私钥路径。已有文件不会被替换。"),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_DIM))
+                        .text_color(rgb(theme::p().text_dim))
                         .child("恢复时将可信的 hosts.json 放入资料目录（仅限空主机库），登录前请重新核实指纹并重绑身份。"),
                 )
                 .child(
@@ -139,24 +139,24 @@ impl EasyCatty {
                 );
         }
         let diagnostics = theme::section_card()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(theme::p().surface))
             .child(theme::section_label("脱敏诊断信息"))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
+                    .text_color(rgb(theme::p().text_muted))
                     .child("仅包含状态类别与版本号，不包含主机地址、账号、凭据或终端内容。"),
             )
             .child(
                 div()
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
+                    .bg(rgb(theme::p().canvas))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .font_family("Consolas")
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
+                    .text_color(rgb(theme::p().text_muted))
                     .child(self.diagnostics()),
             )
             .child(
@@ -192,7 +192,7 @@ impl EasyCatty {
                 div()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .justify_between()

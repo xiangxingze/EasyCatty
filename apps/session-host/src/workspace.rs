@@ -40,11 +40,7 @@ impl Workspace {
             .iter()
             .map(|s| crate::tray::Item {
                 id: s.tab.id,
-                label: s
-                    .tab
-                    .connection
-                    .as_ref()
-                    .map_or_else(|| "离线演示".into(), |c| c.target.host.clone()),
+                label: s.tab.label().to_owned(),
                 task: s.worker.abort_handle(),
             })
             .collect()
@@ -83,9 +79,32 @@ impl Workspace {
                 id,
                 connection,
                 online: true,
+                local: false,
             },
             screen,
             transport,
+            input: tx,
+            worker,
+        });
+        self.active = Some(id);
+    }
+
+    fn open_local(&mut self) {
+        self.next += 1;
+        let id = self.next;
+        let (tx, rx) = mpsc::channel(128);
+        let screen = Arc::new(Mutex::new(Terminal::new(false, tx.clone())));
+        let backend = screen.clone();
+        let worker = tokio::spawn(crate::local::run(backend, rx));
+        self.sessions.push(Session {
+            tab: Tab {
+                id,
+                connection: None,
+                online: true,
+                local: true,
+            },
+            screen,
+            transport: None,
             input: tx,
             worker,
         });
@@ -275,6 +294,10 @@ impl Workspace {
                     }
                     Request::Demo if self.active.is_none() && pending.is_none() => {
                         self.open(None);
+                        layout = true;
+                    }
+                    Request::Local if pending.is_none() => {
+                        self.open_local();
                         layout = true;
                     }
                     Request::Connect(connection) if self.active.is_none() && pending.is_none() => {

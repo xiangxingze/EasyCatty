@@ -81,9 +81,9 @@ impl EasyCatty {
             .items_center()
             .gap_2()
             .px_3()
-            .bg(rgb(theme::CHROME))
+            .bg(rgb(theme::p().chrome))
             .border_t_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(theme::p().border_subtle))
             .text_xs()
             .child(div().w(px(188.)).child(Input::new(&self.search).xsmall()))
             .child(
@@ -102,7 +102,7 @@ impl EasyCatty {
             )
             .when(
                 frame.found == Some(false) && !self.highlight.is_empty(),
-                |bar| bar.child(theme::pill("未找到", theme::WARN, theme::WARN_BG)),
+                |bar| bar.child(theme::pill("未找到", theme::p().warn, theme::p().warn_bg)),
             )
             .child(
                 div().flex_1().min_w_0().flex().items_center().child(
@@ -111,11 +111,11 @@ impl EasyCatty {
                         .px_2()
                         .py(px(2.))
                         .rounded_full()
-                        .when(scrolled, |d| d.bg(rgba(theme::ACCENT_BG)))
+                        .when(scrolled, |d| d.bg(rgba(theme::p().accent_bg)))
                         .text_color(rgb(if scrolled {
-                            theme::ACCENT_TEXT
+                            theme::p().accent_text
                         } else {
-                            theme::TEXT_DIM
+                            theme::p().text_dim
                         }))
                         .child(format!("回看 {} / {} 行", frame.offset, frame.history)),
                 ),
@@ -137,9 +137,9 @@ impl EasyCatty {
                     .gap_1()
                     .px_1()
                     .rounded_md()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(theme::p().surface))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .child(
                         Button::new("minus")
                             .xsmall()
@@ -152,7 +152,7 @@ impl EasyCatty {
                             .px_1()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(format!("{:.0}px", self.font_size)),
                     )
                     .child(
@@ -273,7 +273,7 @@ impl EasyCatty {
                                 origin,
                                 size(px((stop - x) as f32 * self.cell()), px(self.line())),
                             ),
-                            rgba(theme::SEARCH_HIT),
+                            rgba(theme::p().search_hit),
                         ));
                     }
                 }
@@ -291,7 +291,7 @@ impl EasyCatty {
                         origin,
                         size(px(cols.len() as f32 * self.cell()), px(self.line())),
                     ),
-                    rgba(theme::SELECTION),
+                    rgba(theme::p().selection),
                 ));
             }
         }
@@ -302,7 +302,7 @@ impl EasyCatty {
         if frame.cursor.is_some() {
             window.paint_quad(fill(
                 Bounds::new(p, size(px(2.), px(self.line()))),
-                rgb(theme::ACCENT),
+                rgb(theme::p().accent),
             ));
         }
         if !self.composition.is_empty() {
@@ -310,7 +310,7 @@ impl EasyCatty {
                 &self.composition,
                 p,
                 Style {
-                    fg: theme::WARN,
+                    fg: theme::p().warn,
                     bg: BACKGROUND,
                     bold: false,
                     underline: false,
@@ -331,8 +331,9 @@ impl EasyCatty {
         } else {
             0.
         };
+        let drawer_w = if self.snippets_visible { 292. } else { 0. };
         let size = protocol::Size {
-            cols: ((f32::from(viewport.width) - 2. * PAD) / self.cell()) as u16,
+            cols: ((f32::from(viewport.width) - drawer_w - 2. * PAD) / self.cell()) as u16,
             rows: ((f32::from(viewport.height) - panel - BAR - HEADER - tabs::HEIGHT - 2. * PAD)
                 / self.line()) as u16,
         }
@@ -347,32 +348,48 @@ impl EasyCatty {
             self.last_size = Some(size);
         }
         let online = self.live_id().is_some();
-        let title = self
-            .current()
-            .and_then(|t| t.connection.as_ref())
-            .map(|c| {
-                format!(
-                    "{} @ {} : {} · {}",
-                    c.target.user,
-                    c.target.host,
-                    c.target.port,
-                    self.identity_name(c.identity)
-                )
-            })
-            .unwrap_or_else(|| "离线演示 · 不执行命令".into());
+        let is_local = self.current().is_some_and(|t| t.local);
+        let title = if is_local {
+            "本机终端 (ConPTY) · 后台托管".into()
+        } else {
+            self.current()
+                .and_then(|t| t.connection.as_ref())
+                .map(|c| {
+                    format!(
+                        "{} @ {} : {} · {}",
+                        c.target.user,
+                        c.target.host,
+                        c.target.port,
+                        self.identity_name(c.identity)
+                    )
+                })
+                .unwrap_or_else(|| "离线演示 · 不执行命令".into())
+        };
         let label = if !online {
             "已断开"
+        } else if is_local {
+            "本地终端"
         } else if frame.demo {
             "演示中"
         } else {
             "SSH 已连接"
         };
         let (status_fg, status_bg, status_dot) = if !online {
-            (theme::DANGER, theme::DANGER_BG, theme::DANGER)
+            (theme::p().danger, theme::p().danger_bg, theme::p().danger)
+        } else if is_local {
+            (
+                theme::p().accent_text,
+                theme::p().accent_bg,
+                theme::p().accent,
+            )
         } else if frame.demo {
-            (theme::INFO, theme::INFO_BG, theme::INFO)
+            (theme::p().info, theme::p().info_bg, theme::p().info)
         } else {
-            (theme::SUCCESS_TEXT, theme::SUCCESS_BG, theme::SUCCESS)
+            (
+                theme::p().success_text,
+                theme::p().success_bg,
+                theme::p().success,
+            )
         };
         let focus = self.focus.clone();
         let view = cx.entity();
@@ -381,7 +398,7 @@ impl EasyCatty {
             .flex()
             .flex_col()
             .bg(rgb(BACKGROUND))
-            .text_color(rgb(theme::TEXT))
+            .text_color(rgb(theme::p().text))
             .child(self.tab_bar(window, cx))
             .child(
                 div()
@@ -391,9 +408,9 @@ impl EasyCatty {
                     .flex_shrink_0()
                     .justify_between()
                     .px_3()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(theme::p().surface))
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .h(px(HEADER))
                     .child(
                         div()
@@ -417,18 +434,18 @@ impl EasyCatty {
                             .truncate()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(title),
                     )
                     .when(self.selection.is_some(), |bar| {
                         bar.child(theme::pill(
                             "暂停显示 · Ctrl+Shift+C 复制 · Esc 返回",
-                            theme::INFO,
-                            theme::INFO_BG,
+                            theme::p().info,
+                            theme::p().info_bg,
                         ))
                     })
                     .when_some(self.error, |bar, e| {
-                        bar.child(theme::pill(e, theme::DANGER, theme::DANGER_BG))
+                        bar.child(theme::pill(e, theme::p().danger, theme::p().danger_bg))
                     })
                     .when(!self.jobs.is_empty(), |bar| {
                         bar.child(
@@ -446,7 +463,26 @@ impl EasyCatty {
                                 })),
                         )
                     })
-                    .when(online && !frame.demo, |bar| {
+                    .when(online, |bar| {
+                        let btn = Button::new("toggle-snippets").xsmall().label(
+                            if self.snippets_visible {
+                                "收起片段"
+                            } else {
+                                "片段"
+                            },
+                        );
+                        let btn = if self.snippets_visible {
+                            btn.primary()
+                        } else {
+                            btn
+                        };
+                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| {
+                            ui.snippets_visible = !ui.snippets_visible;
+                            ui.focus.focus(w);
+                            cx.notify();
+                        })))
+                    })
+                    .when(online && !frame.demo && !is_local, |bar| {
                         let btn = Button::new("sftp")
                             .debug_selector(|| format!("sftp-{}", self.active.unwrap_or_default()))
                             .xsmall()
@@ -462,7 +498,7 @@ impl EasyCatty {
                         };
                         bar.child(btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_files(w, cx))))
                     })
-                    .when(!online && !frame.demo, |bar| {
+                    .when(!online && !frame.demo && !is_local, |bar| {
                         bar.child(
                             Button::new("reconnect")
                                 .xsmall()
@@ -473,7 +509,7 @@ impl EasyCatty {
                                 })),
                         )
                     })
-                    .when(!frame.demo && self.book.quick, |header| {
+                    .when(!frame.demo && !is_local && self.book.quick, |header| {
                         header.child(
                             Button::new("quick-favorite")
                                 .debug_selector(|| "quick-favorite".into())
@@ -501,96 +537,107 @@ impl EasyCatty {
             .child(
                 div()
                     .flex_1()
-                    .p(px(PAD))
-                    .overflow_hidden()
-                    .track_focus(&self.focus)
-                    .key_context("EasyCattyTerminal")
-                    .on_action(cx.listener(|ui, _: &clipboard::CopySelection, _, cx| {
-                        ui.copy(cx);
-                        cx.stop_propagation();
-                    }))
-                    .on_action(cx.listener(|ui, _: &clipboard::PasteText, _, cx| {
-                        if ui.live_id().is_some()
-                            && ui.composition.is_empty()
-                            && let Some(text) =
-                                cx.read_from_clipboard().and_then(|item| item.text())
-                        {
-                            ui.paste_text(text, cx);
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
-                        if ui.composition.is_empty() {
-                            ui.input(Key::Text("\t".into()), cx);
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
-                        if ui.composition.is_empty() {
-                            if let Some(key) = special_key(&event.keystroke) {
-                                cx.stop_propagation();
-                                ui.input(key, cx);
-                            }
-                        }
-                    }))
-                    .on_action(cx.listener(|ui, _: &FocusSearch, w, cx| {
-                        ui.search.update(cx, |f, cx| f.focus(w, cx));
-                        cx.stop_propagation();
-                    }))
-                    .on_scroll_wheel(cx.listener(|ui, ev: &ScrollWheelEvent, _, cx| {
-                        let y = f32::from(ev.delta.pixel_delta(px(ui.line())).y) / ui.line();
-                        if y != 0.0 {
-                            ui.viewport(
-                                protocol::View::Scroll(
-                                    (y.abs().round().max(1.) * y.signum()) as i16,
-                                ),
-                                cx,
-                            );
-                        }
-                    }))
-                    .debug_selector(|| "terminal-viewport".into())
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|ui, e: &MouseDownEvent, w, cx| {
-                            ui.focus.focus(w);
-                            ui.start_selection(e.position, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|ui, e: &MouseMoveEvent, _, cx| {
-                        if e.pressed_button == Some(MouseButton::Left) {
-                            ui.drag_selection(e.position, false, cx)
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|ui, e: &MouseUpEvent, _, cx| {
-                            ui.drag_selection(e.position, true, cx)
-                        }),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|ui, e: &MouseUpEvent, _, cx| {
-                            ui.drag_selection(e.position, true, cx)
-                        }),
-                    )
+                    .min_h_0()
+                    .flex()
                     .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, cx| {
-                                window.handle_input(
-                                    &focus,
-                                    ElementInputHandler::new(bounds, view.clone()),
-                                    cx,
-                                );
-                                view.update(cx, |ui, cx| {
-                                    ui.grid_origin = bounds.origin;
-                                    ui.paint(bounds, window, cx);
-                                });
-                            },
-                        )
-                        .size_full(),
-                    ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(PAD))
+                            .overflow_hidden()
+                            .track_focus(&self.focus)
+                            .key_context("EasyCattyTerminal")
+                            .on_action(cx.listener(|ui, _: &clipboard::CopySelection, _, cx| {
+                                ui.copy(cx);
+                                cx.stop_propagation();
+                            }))
+                            .on_action(cx.listener(|ui, _: &clipboard::PasteText, _, cx| {
+                                if ui.live_id().is_some()
+                                    && ui.composition.is_empty()
+                                    && let Some(text) =
+                                        cx.read_from_clipboard().and_then(|item| item.text())
+                                {
+                                    ui.paste_text(text, cx);
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .on_action(cx.listener(|ui, _: &SendTab, _, cx| {
+                                if ui.composition.is_empty() {
+                                    ui.input(Key::Text("\t".into()), cx);
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
+                                if ui.composition.is_empty() {
+                                    if let Some(key) = special_key(&event.keystroke) {
+                                        cx.stop_propagation();
+                                        ui.input(key, cx);
+                                    }
+                                }
+                            }))
+                            .on_action(cx.listener(|ui, _: &FocusSearch, w, cx| {
+                                ui.search.update(cx, |f, cx| f.focus(w, cx));
+                                cx.stop_propagation();
+                            }))
+                            .on_scroll_wheel(cx.listener(|ui, ev: &ScrollWheelEvent, _, cx| {
+                                let y =
+                                    f32::from(ev.delta.pixel_delta(px(ui.line())).y) / ui.line();
+                                if y != 0.0 {
+                                    ui.viewport(
+                                        protocol::View::Scroll(
+                                            (y.abs().round().max(1.) * y.signum()) as i16,
+                                        ),
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .debug_selector(|| "terminal-viewport".into())
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|ui, e: &MouseDownEvent, w, cx| {
+                                    ui.focus.focus(w);
+                                    ui.start_selection(e.position, cx);
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(|ui, e: &MouseMoveEvent, _, cx| {
+                                if e.pressed_button == Some(MouseButton::Left) {
+                                    ui.drag_selection(e.position, false, cx)
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|ui, e: &MouseUpEvent, _, cx| {
+                                    ui.drag_selection(e.position, true, cx)
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|ui, e: &MouseUpEvent, _, cx| {
+                                    ui.drag_selection(e.position, true, cx)
+                                }),
+                            )
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, cx| {
+                                        window.handle_input(
+                                            &focus,
+                                            ElementInputHandler::new(bounds, view.clone()),
+                                            cx,
+                                        );
+                                        view.update(cx, |ui, cx| {
+                                            ui.grid_origin = bounds.origin;
+                                            ui.paint(bounds, window, cx);
+                                        });
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                    )
+                    .when(self.snippets_visible, |row| {
+                        row.child(self.snippet_drawer(cx))
+                    }),
             )
             .child(self.history_bar(frame, cx))
             .when(self.files.is_some(), |root| root.child(self.file_panel(cx)))

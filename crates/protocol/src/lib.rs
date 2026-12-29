@@ -7,7 +7,7 @@ pub mod files;
 #[cfg(windows)]
 pub mod pipe;
 
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -88,6 +88,20 @@ pub struct Tab {
     pub id: SessionId,
     pub connection: Option<Connection>,
     pub online: bool,
+    #[serde(default)]
+    pub local: bool,
+}
+
+impl Tab {
+    pub fn label(&self) -> &str {
+        if let Some(c) = &self.connection {
+            c.target.host.as_str()
+        } else if self.local {
+            "本地终端"
+        } else {
+            "离线演示"
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,6 +110,7 @@ pub enum Request {
     Select(SessionId),
     Close(SessionId),
     Demo,
+    Local,
     Connect(Connection),
     Authenticate(Credential),
     Cancel,

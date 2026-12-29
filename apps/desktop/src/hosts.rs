@@ -29,6 +29,14 @@ pub(super) struct Book {
     removing: Option<i64>,
     pub remember: bool,
     pub pending: Option<Vec<u8>>,
+    pub snippets: Vec<library::Snippet>,
+    pub editing_snippet: i64,
+    pub snippet_name: Entity<InputState>,
+    pub snippet_category: Entity<InputState>,
+    pub snippet_command: Entity<InputState>,
+    pub import_entries: Vec<ssh_config::ImportedHost>,
+    pub import_source: Option<String>,
+    pub import_notice: Option<String>,
 }
 
 impl Book {
@@ -37,14 +45,26 @@ impl Book {
         window: &mut Window,
         cx: &mut Context<EasyCatty>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、地址、分组、标签"));
-        cx.subscribe(&search, |ui, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                cx.notify();
-            }
-        })
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索主机，或输入 ssh user@host -p 22 回车快连")
+        });
+        cx.subscribe_in(
+            &search,
+            window,
+            |ui, _, event: &InputEvent, w, cx| match event {
+                InputEvent::Change => {
+                    ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let raw = ui.book.search.read(cx).value().to_string();
+                    if let Some(target) = ssh_config::parse_quick_ssh(&raw) {
+                        ui.open_quick_prefill(target, w, cx);
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
         let mut book = Self {
             db: Err("主机库未打开。"),
@@ -71,6 +91,21 @@ impl Book {
             key_path: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("留空使用密码；否则填写本机加密私钥路径")
             }),
+            snippets: Vec::new(),
+            editing_snippet: 0,
+            snippet_name: cx
+                .new(|cx| InputState::new(window, cx).placeholder("例如：查看监听端口")),
+            snippet_category: cx
+                .new(|cx| InputState::new(window, cx).placeholder("例如：网络 / 日志")),
+            snippet_command: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .multi_line(true)
+                    .rows(4)
+                    .placeholder("输入单行或多行命令")
+            }),
+            import_entries: Vec::new(),
+            import_source: None,
+            import_notice: None,
         };
         book.load(db);
         book
@@ -81,6 +116,7 @@ impl Book {
         if let Err(e) = self.refresh() {
             self.rows.clear();
             self.identities.clear();
+            self.snippets.clear();
             self.db = Err(e);
         }
     }
@@ -89,10 +125,19 @@ impl Book {
         self.db.as_ref().map_err(|e| *e)
     }
 
-    fn refresh(&mut self) -> library::Result<()> {
+    pub fn refresh(&mut self) -> library::Result<()> {
         self.rows = self.library()?.hosts()?;
         self.identities = self.library()?.identities()?;
+        self.snippets = self.library()?.snippets()?;
         Ok(())
+    }
+
+    pub fn hosts_slice(&self) -> &[Host] {
+        &self.rows
+    }
+
+    pub fn snippet_count(&self) -> usize {
+        self.snippets.len()
     }
 
     fn selected(&self) -> Option<&Host> {
@@ -293,7 +338,7 @@ impl EasyCatty {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::DANGER))
+                        .text_color(rgb(theme::p().danger))
                         .child("确认删除？"),
                 )
                 .child(
@@ -389,15 +434,15 @@ impl EasyCatty {
                 .justify_between()
                 .gap_2()
                 .bg(rgb(if active {
-                    theme::SELECTED
+                    theme::p().selected
                 } else {
-                    theme::SIDEBAR
+                    theme::p().sidebar
                 }))
                 .hover(|s| {
                     if active {
-                        s.bg(rgb(theme::SELECTED))
+                        s.bg(rgb(theme::p().selected))
                     } else {
-                        s.bg(rgb(theme::ELEVATED))
+                        s.bg(rgb(theme::p().elevated))
                     }
                 })
                 .child(
@@ -406,17 +451,17 @@ impl EasyCatty {
                         .items_center()
                         .gap(px(10.))
                         .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(if active {
-                            rgb(theme::ACCENT)
+                            rgb(theme::p().accent)
                         } else {
-                            rgb(theme::SIDEBAR)
+                            rgb(theme::p().sidebar)
                         }))
                         .child(icons::icon(
                             icon_name,
                             15.,
                             if active {
-                                theme::ACCENT_TEXT
+                                theme::p().accent_text
                             } else {
-                                theme::TEXT_MUTED
+                                theme::p().text_muted
                             },
                         ))
                         .child(
@@ -428,9 +473,9 @@ impl EasyCatty {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(rgb(if active {
-                                    theme::TEXT
+                                    theme::p().text
                                 } else {
-                                    theme::TEXT_MUTED
+                                    theme::p().text_muted
                                 }))
                                 .child(label),
                         ),
@@ -442,16 +487,16 @@ impl EasyCatty {
                             .py(px(1.))
                             .rounded_full()
                             .bg(if active {
-                                rgba(theme::ACCENT_BG)
+                                rgba(theme::p().accent_bg)
                             } else {
-                                rgb(theme::ELEVATED).into()
+                                rgb(theme::p().elevated).into()
                             })
                             .font_family("Consolas")
                             .text_xs()
                             .text_color(rgb(if active {
-                                theme::ACCENT_TEXT
+                                theme::p().accent_text
                             } else {
-                                theme::TEXT_DIM
+                                theme::p().text_dim
                             }))
                             .child(count),
                     )
@@ -491,15 +536,15 @@ impl EasyCatty {
                         .justify_between()
                         .gap_2()
                         .bg(rgb(if active {
-                            theme::SELECTED
+                            theme::p().selected
                         } else {
-                            theme::SIDEBAR
+                            theme::p().sidebar
                         }))
                         .hover(|s| {
                             if active {
-                                s.bg(rgb(theme::SELECTED))
+                                s.bg(rgb(theme::p().selected))
                             } else {
-                                s.bg(rgb(theme::ELEVATED))
+                                s.bg(rgb(theme::p().elevated))
                             }
                         })
                         .child(
@@ -513,9 +558,9 @@ impl EasyCatty {
                                     "folder",
                                     13.,
                                     if active {
-                                        theme::ACCENT_TEXT
+                                        theme::p().accent_text
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::p().text_dim
                                     },
                                 ))
                                 .child(
@@ -525,9 +570,9 @@ impl EasyCatty {
                                         .truncate()
                                         .text_xs()
                                         .text_color(rgb(if active {
-                                            theme::TEXT
+                                            theme::p().text
                                         } else {
-                                            theme::TEXT_MUTED
+                                            theme::p().text_muted
                                         }))
                                         .child(title),
                                 ),
@@ -537,9 +582,9 @@ impl EasyCatty {
                                 .font_family("Consolas")
                                 .text_xs()
                                 .text_color(rgb(if active {
-                                    theme::ACCENT_TEXT
+                                    theme::p().accent_text
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::p().text_dim
                                 }))
                                 .child(count.to_string()),
                         )
@@ -576,14 +621,14 @@ impl EasyCatty {
                         .px(px(10.))
                         .rounded_lg()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                        .hover(|s| s.bg(rgb(theme::p().elevated)))
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(theme::dot(if tab.online {
-                            theme::SUCCESS
+                            theme::p().success
                         } else {
-                            theme::DANGER
+                            theme::p().danger
                         }))
                         .child(
                             div()
@@ -592,9 +637,9 @@ impl EasyCatty {
                                 .truncate()
                                 .text_xs()
                                 .text_color(rgb(if tab.online {
-                                    theme::TEXT_MUTED
+                                    theme::p().text_muted
                                 } else {
-                                    theme::DANGER
+                                    theme::p().danger
                                 }))
                                 .child(format!("{id} · {title}")),
                         )
@@ -609,9 +654,9 @@ impl EasyCatty {
             .flex_shrink_0()
             .p_3()
             .pt_4()
-            .bg(rgb(theme::SIDEBAR))
+            .bg(rgb(theme::p().sidebar))
             .border_r_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(theme::p().border_subtle))
             .flex()
             .flex_col()
             .gap_5()
@@ -636,6 +681,16 @@ impl EasyCatty {
                             ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        nav_row(
+                            "nav-snippets",
+                            "code",
+                            "命令片段",
+                            (book.snippet_count() > 0).then(|| book.snippet_count().to_string()),
+                            matches!(self.page, Page::Snippets) && !self.queue_visible,
+                        )
+                        .on_click(cx.listener(|ui, _, _, cx| ui.open_snippets(cx))),
                     )
                     .child(
                         nav_row(
@@ -696,7 +751,7 @@ impl EasyCatty {
                     .pt_3()
                     .px_2()
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -706,11 +761,11 @@ impl EasyCatty {
                             .items_center()
                             .gap_2()
                             .child(theme::dot(if book.db.is_ok() {
-                                theme::SUCCESS
+                                theme::p().success
                             } else {
-                                theme::DANGER
+                                theme::p().danger
                             }))
-                            .child(div().text_xs().text_color(rgb(theme::TEXT_DIM)).child(
+                            .child(div().text_xs().text_color(rgb(theme::p().text_dim)).child(
                                 if book.db.is_ok() {
                                     "本地库就绪"
                                 } else {
@@ -722,7 +777,7 @@ impl EasyCatty {
                         div()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_DIM))
+                            .text_color(rgb(theme::p().text_dim))
                             .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
             )
@@ -763,20 +818,20 @@ impl EasyCatty {
                     FontWeight::NORMAL
                 })
                 .text_color(rgb(if active {
-                    theme::TEXT
+                    theme::p().text
                 } else {
-                    theme::TEXT_MUTED
+                    theme::p().text_muted
                 }))
                 .bg(rgb(if active {
-                    theme::ELEVATED
+                    theme::p().elevated
                 } else {
-                    theme::SURFACE
+                    theme::p().surface
                 }))
                 .hover(|s| {
                     if active {
-                        s.bg(rgb(theme::ELEVATED))
+                        s.bg(rgb(theme::p().elevated))
                     } else {
-                        s.text_color(rgb(theme::TEXT))
+                        s.text_color(rgb(theme::p().text))
                     }
                 })
                 .child(label)
@@ -792,24 +847,28 @@ impl EasyCatty {
                 .items_center()
                 .justify_center()
                 .bg(rgb(if active {
-                    theme::ELEVATED
+                    theme::p().elevated
                 } else {
-                    theme::SURFACE
+                    theme::p().surface
                 }))
-                .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                .hover(|s| s.bg(rgb(theme::p().elevated)))
                 .child(icons::icon(
                     icon_name,
                     14.,
-                    if active { theme::TEXT } else { theme::TEXT_DIM },
+                    if active {
+                        theme::p().text
+                    } else {
+                        theme::p().text_dim
+                    },
                 ))
         };
         let header = div()
             .flex_shrink_0()
             .px_6()
             .py_4()
-            .bg(rgb(theme::CANVAS))
+            .bg(rgb(theme::p().canvas))
             .border_b_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(theme::p().border_subtle))
             .flex()
             .flex_col()
             .gap_3()
@@ -829,14 +888,14 @@ impl EasyCatty {
                                 div()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .truncate()
                                     .child(heading),
                             )
                             .child(theme::pill(
                                 format!("{} 台", indexes.len()),
-                                theme::TEXT_MUTED,
-                                theme::ACCENT_BG,
+                                theme::p().text_muted,
+                                theme::p().accent_bg,
                             ))
                             .when(group_filter.is_some(), |row| {
                                 row.child(
@@ -860,24 +919,74 @@ impl EasyCatty {
                             .flex_shrink_0()
                             .child(
                                 div()
-                                    .id("quick-connect")
+                                    .id("hub-local-terminal")
                                     .h(px(32.))
                                     .px_3()
                                     .rounded_lg()
-                                    .bg(rgb(theme::SURFACE))
+                                    .bg(rgb(theme::p().surface))
                                     .border_1()
-                                    .border_color(rgb(theme::BORDER))
-                                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                    .border_color(rgb(theme::p().border))
+                                    .hover(|s| s.bg(rgb(theme::p().elevated)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(icons::icon("bolt", 13., theme::ACCENT_TEXT))
+                                    .child(icons::icon("terminal", 13., theme::p().success))
                                     .child(
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::TEXT))
+                                            .text_color(rgb(theme::p().text))
+                                            .child("本地终端"),
+                                    )
+                                    .on_click(
+                                        cx.listener(|ui, _, _, cx| ui.open_local_terminal(cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("hub-import-ssh")
+                                    .h(px(32.))
+                                    .px_3()
+                                    .rounded_lg()
+                                    .bg(rgb(theme::p().surface))
+                                    .border_1()
+                                    .border_color(rgb(theme::p().border))
+                                    .hover(|s| s.bg(rgb(theme::p().elevated)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icons::icon("import", 13., theme::p().info))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::p().text))
+                                            .child("导入 SSH"),
+                                    )
+                                    .on_click(cx.listener(|ui, _, _, cx| ui.open_ssh_import(cx))),
+                            )
+                            .child(
+                                div()
+                                    .id("quick-connect")
+                                    .h(px(32.))
+                                    .px_3()
+                                    .rounded_lg()
+                                    .bg(rgb(theme::p().surface))
+                                    .border_1()
+                                    .border_color(rgb(theme::p().border))
+                                    .hover(|s| s.bg(rgb(theme::p().elevated)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icons::icon("bolt", 13., theme::p().accent_text))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::p().text))
                                             .child("快速连接"),
                                     )
                                     .on_click(
@@ -890,8 +999,8 @@ impl EasyCatty {
                                     .h(px(32.))
                                     .px_3()
                                     .rounded_lg()
-                                    .bg(rgb(theme::ACCENT))
-                                    .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                    .bg(rgb(theme::p().accent))
+                                    .hover(|s| s.bg(rgb(theme::p().accent_hover)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -917,9 +1026,9 @@ impl EasyCatty {
                         div()
                             .p(px(3.))
                             .rounded_lg()
-                            .bg(rgb(theme::SURFACE))
+                            .bg(rgb(theme::p().surface))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .flex()
                             .items_center()
                             .gap(px(2.))
@@ -978,10 +1087,10 @@ impl EasyCatty {
                                     .gap_2()
                                     .pl(px(10.))
                                     .rounded_lg()
-                                    .bg(rgb(theme::INPUT_BG))
+                                    .bg(rgb(theme::p().input_bg))
                                     .border_1()
-                                    .border_color(rgb(theme::BORDER_SUBTLE))
-                                    .child(icons::icon("search", 14., theme::TEXT_DIM))
+                                    .border_color(rgb(theme::p().border_subtle))
+                                    .child(icons::icon("search", 14., theme::p().text_dim))
                                     .child(
                                         div()
                                             .flex_1()
@@ -993,9 +1102,9 @@ impl EasyCatty {
                                 div()
                                     .p(px(3.))
                                     .rounded_lg()
-                                    .bg(rgb(theme::SURFACE))
+                                    .bg(rgb(theme::p().surface))
                                     .border_1()
-                                    .border_color(rgb(theme::BORDER_SUBTLE))
+                                    .border_color(rgb(theme::p().border_subtle))
                                     .flex()
                                     .items_center()
                                     .gap(px(2.))
@@ -1021,7 +1130,7 @@ impl EasyCatty {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(rgb(theme::CANVAS))
+            .bg(rgb(theme::p().canvas))
             .flex()
             .flex_col()
             .child(header);
@@ -1053,9 +1162,9 @@ impl EasyCatty {
                             .w(px(420.))
                             .p_6()
                             .rounded_2xl()
-                            .bg(rgb(theme::SURFACE))
+                            .bg(rgb(theme::p().surface))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -1065,25 +1174,25 @@ impl EasyCatty {
                                     .w(px(54.))
                                     .h(px(54.))
                                     .rounded_2xl()
-                                    .bg(rgba(theme::ACCENT_BG))
+                                    .bg(rgba(theme::p().accent_bg))
                                     .border_1()
-                                    .border_color(rgba(theme::ACCENT_BORDER))
+                                    .border_color(rgba(theme::p().accent_border))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icons::icon("server", 24., theme::ACCENT_TEXT)),
+                                    .child(icons::icon("server", 24., theme::p().accent_text)),
                             )
                             .child(
                                 div()
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child(title),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::p().text_muted))
                                     .text_center()
                                     .child(desc),
                             )
@@ -1215,14 +1324,14 @@ impl EasyCatty {
             .overflow_hidden()
             .h(px(22.));
         if !h.group.is_empty() {
-            chips = chips.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+            chips = chips.child(theme::chip(h.group.clone(), theme::p().accent_text));
         }
-        chips = chips.child(theme::chip(auth_tag, theme::TEXT_MUTED));
+        chips = chips.child(theme::chip(auth_tag, theme::p().text_muted));
         if h.remembered {
             chips = chips.child(theme::pill(
                 "已记凭据",
-                theme::SUCCESS_TEXT,
-                theme::SUCCESS_BG,
+                theme::p().success_text,
+                theme::p().success_bg,
             ));
         }
         div()
@@ -1235,25 +1344,25 @@ impl EasyCatty {
             .rounded_xl()
             .border_1()
             .border_color(if selected {
-                rgba(theme::ACCENT_BORDER)
+                rgba(theme::p().accent_border)
             } else {
-                rgb(theme::BORDER_SUBTLE).into()
+                rgb(theme::p().border_subtle).into()
             })
             .bg(rgb(if selected {
-                theme::SELECTED
+                theme::p().selected
             } else {
-                theme::SURFACE
+                theme::p().surface
             }))
             .hover(|s| {
                 s.border_color(if selected {
-                    rgba(theme::ACCENT_BORDER)
+                    rgba(theme::p().accent_border)
                 } else {
-                    rgb(theme::BORDER).into()
+                    rgb(theme::p().border).into()
                 })
                 .bg(rgb(if selected {
-                    theme::SELECTED
+                    theme::p().selected
                 } else {
-                    theme::ELEVATED
+                    theme::p().elevated
                 }))
             })
             .cursor_pointer()
@@ -1302,17 +1411,17 @@ impl EasyCatty {
                                             .truncate()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme::TEXT))
+                                            .text_color(rgb(theme::p().text))
                                             .child(h.name.clone()),
                                     )
                                     .when(h.favorite, |r| {
-                                        r.child(icons::icon("star-fill", 13., theme::WARN))
+                                        r.child(icons::icon("star-fill", 13., theme::p().warn))
                                     })
                                     .when(missing_id, |r| {
                                         r.child(theme::pill(
                                             "待重绑",
-                                            theme::DANGER,
-                                            theme::DANGER_BG,
+                                            theme::p().danger,
+                                            theme::p().danger_bg,
                                         ))
                                     }),
                             )
@@ -1321,7 +1430,7 @@ impl EasyCatty {
                                     .truncate()
                                     .font_family("Consolas")
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::p().text_muted))
                                     .child(h.label()),
                             ),
                     ),
@@ -1332,7 +1441,7 @@ impl EasyCatty {
                     .mt_auto()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1343,16 +1452,16 @@ impl EasyCatty {
                             .h(px(26.))
                             .px_2()
                             .rounded_md()
-                            .hover(|s| s.bg(rgb(theme::CANVAS)))
+                            .hover(|s| s.bg(rgb(theme::p().canvas)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(icons::icon("edit", 12., theme::TEXT_MUTED))
+                            .child(icons::icon("edit", 12., theme::p().text_muted))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::p().text_muted))
                                     .child("编辑"),
                             )
                             .on_click(cx.listener(move |ui, _, w, cx| {
@@ -1366,20 +1475,20 @@ impl EasyCatty {
                             .h(px(26.))
                             .px_3()
                             .rounded_md()
-                            .bg(rgba(theme::ACCENT_BG))
+                            .bg(rgba(theme::p().accent_bg))
                             .border_1()
-                            .border_color(rgba(theme::ACCENT_BORDER))
-                            .hover(|s| s.bg(rgb(theme::ACCENT)))
+                            .border_color(rgba(theme::p().accent_border))
+                            .hover(|s| s.bg(rgb(theme::p().accent)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(icons::icon("plug", 12., theme::TEXT))
+                            .child(icons::icon("plug", 12., theme::p().text))
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child("连接"),
                             )
                             .on_click(cx.listener(move |ui, _, w, cx| {
@@ -1401,14 +1510,14 @@ impl EasyCatty {
         let (tone_fg, tone_bg, tone_border) = theme::badge_tone(&h.name);
         let mut tags = div().flex().items_center().gap(px(6.)).flex_shrink_0();
         if !h.group.is_empty() {
-            tags = tags.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+            tags = tags.child(theme::chip(h.group.clone(), theme::p().accent_text));
         }
-        tags = tags.child(theme::chip(auth_tag, theme::TEXT_MUTED));
+        tags = tags.child(theme::chip(auth_tag, theme::p().text_muted));
         if h.remembered {
             tags = tags.child(theme::pill(
                 "已记凭据",
-                theme::SUCCESS_TEXT,
-                theme::SUCCESS_BG,
+                theme::p().success_text,
+                theme::p().success_bg,
             ));
         }
         div()
@@ -1425,16 +1534,16 @@ impl EasyCatty {
                     .rounded_lg()
                     .border_1()
                     .border_color(if selected {
-                        rgba(theme::ACCENT_BORDER)
+                        rgba(theme::p().accent_border)
                     } else {
-                        rgb(theme::BORDER_SUBTLE).into()
+                        rgb(theme::p().border_subtle).into()
                     })
                     .bg(rgb(if selected {
-                        theme::SELECTED
+                        theme::p().selected
                     } else {
-                        theme::SURFACE
+                        theme::p().surface
                     }))
-                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .hover(|s| s.bg(rgb(theme::p().elevated)))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -1469,14 +1578,18 @@ impl EasyCatty {
                                     .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child(h.name.clone()),
                             )
                             .when(h.favorite, |r| {
-                                r.child(icons::icon("star-fill", 12., theme::WARN))
+                                r.child(icons::icon("star-fill", 12., theme::p().warn))
                             })
                             .when(missing_id, |r| {
-                                r.child(theme::pill("待重绑", theme::DANGER, theme::DANGER_BG))
+                                r.child(theme::pill(
+                                    "待重绑",
+                                    theme::p().danger,
+                                    theme::p().danger_bg,
+                                ))
                             }),
                     )
                     .child(
@@ -1486,7 +1599,7 @@ impl EasyCatty {
                             .truncate()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(h.label()),
                     )
                     .child(tags)
@@ -1502,12 +1615,12 @@ impl EasyCatty {
                                     .h(px(26.))
                                     .px_2()
                                     .rounded_md()
-                                    .hover(|s| s.bg(rgb(theme::CANVAS)))
+                                    .hover(|s| s.bg(rgb(theme::p().canvas)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .text_color(rgb(theme::p().text_muted))
                                     .child("编辑")
                                     .on_click(cx.listener(move |ui, _, w, cx| {
                                         cx.stop_propagation();
@@ -1520,16 +1633,16 @@ impl EasyCatty {
                                     .h(px(26.))
                                     .px_3()
                                     .rounded_md()
-                                    .bg(rgba(theme::ACCENT_BG))
+                                    .bg(rgba(theme::p().accent_bg))
                                     .border_1()
-                                    .border_color(rgba(theme::ACCENT_BORDER))
-                                    .hover(|s| s.bg(rgb(theme::ACCENT)))
+                                    .border_color(rgba(theme::p().accent_border))
+                                    .hover(|s| s.bg(rgb(theme::p().accent)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child("连接")
                                     .on_click(cx.listener(move |ui, _, w, cx| {
                                         cx.stop_propagation();

@@ -65,13 +65,13 @@ impl EasyCatty {
                         .justify_between()
                         .pb_2()
                         .border_b_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(theme::pill(verb, theme::INFO, theme::INFO_BG))
+                                .child(theme::pill(verb, theme::p().info, theme::p().info_bg))
                                 .child(
                                     div()
                                         .text_base()
@@ -83,7 +83,7 @@ impl EasyCatty {
                             div()
                                 .font_family("Consolas")
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
+                                .text_color(rgb(theme::p().text_muted))
                                 .child(target),
                         ),
                 )
@@ -95,12 +95,12 @@ impl EasyCatty {
                         .gap_2()
                         .p_3()
                         .rounded_lg()
-                        .bg(rgb(theme::CANVAS))
+                        .bg(rgb(theme::p().canvas))
                         .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .font_family("Consolas")
                         .text_xs()
-                        .text_color(rgb(theme::TEXT))
+                        .text_color(rgb(theme::p().text))
                         .max_h(px(260.))
                         .overflow_scroll()
                         .child(format!("源（{src}）：{}", plan.path(plan.from)))
@@ -111,23 +111,23 @@ impl EasyCatty {
                         .px_3()
                         .py_2()
                         .rounded_lg()
-                        .bg(rgba(theme::WARN_BG))
+                        .bg(rgba(theme::p().warn_bg))
                         .border_1()
                         .border_color(rgba(0xfbbf2448))
                         .text_xs()
-                        .text_color(rgb(theme::WARN))
+                        .text_color(rgb(theme::p().warn))
                         .child("目标已存在。确认后将用完整的新文件替换原文件。")
                 } else {
                     div()
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
+                        .text_color(rgb(theme::p().text_muted))
                         .child("目标已存在时会停止，不自动覆盖。")
                 })
                 .child(
                     div()
                         .pt_2()
                         .border_t_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .flex()
                         .justify_end()
                         .gap_3()
@@ -165,7 +165,7 @@ impl EasyCatty {
                         .justify_between()
                         .pb_2()
                         .border_b_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .child(
                             div()
                                 .flex()
@@ -179,8 +179,8 @@ impl EasyCatty {
                                 )
                                 .child(theme::pill(
                                     format!("进行中 {active_count} / 共 {}", self.jobs.len()),
-                                    theme::TEXT_MUTED,
-                                    theme::ACCENT_BG,
+                                    theme::p().text_muted,
+                                    theme::p().accent_bg,
                                 )),
                         )
                         .child(
@@ -204,8 +204,8 @@ impl EasyCatty {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(theme::CANVAS))
-            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme::p().canvas))
+            .text_color(rgb(theme::p().text))
             .child(panel)
     }
 
@@ -222,8 +222,8 @@ impl EasyCatty {
                     .justify_between()
                     .child(theme::pill(
                         format!("进行中 {active_count} / 共 {}", self.jobs.len()),
-                        theme::TEXT_MUTED,
-                        theme::ACCENT_BG,
+                        theme::p().text_muted,
+                        theme::p().accent_bg,
                     ))
                     .child(
                         Button::new("back")
@@ -260,25 +260,25 @@ impl EasyCatty {
                     .py_8()
                     .px_4()
                     .rounded_xl()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(theme::p().surface))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(icons::icon("transfer", 22., theme::TEXT_DIM))
+                    .child(icons::icon("transfer", 22., theme::p().text_dim))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT))
+                            .text_color(rgb(theme::p().text))
                             .child("暂无传输任务"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child("进入 SSH 会话并打开 SFTP 面板即可上传或下载文件。"),
                     ),
             );
@@ -291,22 +291,42 @@ impl EasyCatty {
                 "下载"
             };
             let (status, s_fg, s_bg, bar_color) = match job.state {
-                State::Queued => ("排队中", theme::TEXT_MUTED, theme::INFO_BG, theme::INFO),
-                State::Running => ("传输中", theme::INFO, theme::INFO_BG, theme::ACCENT),
-                State::Canceling => ("正在取消", theme::WARN, theme::WARN_BG, theme::WARN),
+                State::Queued => (
+                    "排队中",
+                    theme::p().text_muted,
+                    theme::p().info_bg,
+                    theme::p().info,
+                ),
+                State::Running => (
+                    "传输中",
+                    theme::p().info,
+                    theme::p().info_bg,
+                    theme::p().accent,
+                ),
+                State::Canceling => (
+                    "正在取消",
+                    theme::p().warn,
+                    theme::p().warn_bg,
+                    theme::p().warn,
+                ),
                 State::Committing => (
                     "正在完成",
-                    theme::ACCENT_TEXT,
-                    theme::ACCENT_BG,
-                    theme::ACCENT,
+                    theme::p().accent_text,
+                    theme::p().accent_bg,
+                    theme::p().accent,
                 ),
                 State::Done => (
                     "已完成",
-                    theme::SUCCESS_TEXT,
-                    theme::SUCCESS_BG,
-                    theme::SUCCESS,
+                    theme::p().success_text,
+                    theme::p().success_bg,
+                    theme::p().success,
                 ),
-                State::Failed(e) => (e.message(), theme::DANGER, theme::DANGER_BG, theme::DANGER),
+                State::Failed(e) => (
+                    e.message(),
+                    theme::p().danger,
+                    theme::p().danger_bg,
+                    theme::p().danger,
+                ),
             };
             let ratio = if matches!(job.state, State::Done) {
                 1.0_f32
@@ -322,9 +342,9 @@ impl EasyCatty {
                 .gap_3()
                 .p_3()
                 .rounded_lg()
-                .bg(rgb(theme::CANVAS))
+                .bg(rgb(theme::p().canvas))
                 .border_1()
-                .border_color(rgb(theme::BORDER_SUBTLE))
+                .border_color(rgb(theme::p().border_subtle))
                 .child(
                     div()
                         .flex_1()
@@ -337,7 +357,7 @@ impl EasyCatty {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(theme::pill(direction, theme::INFO, theme::INFO_BG))
+                                .child(theme::pill(direction, theme::p().info, theme::p().info_bg))
                                 .child(
                                     div()
                                         .flex_1()
@@ -360,7 +380,7 @@ impl EasyCatty {
                                 .w_full()
                                 .h(px(5.))
                                 .rounded_full()
-                                .bg(rgb(theme::ELEVATED))
+                                .bg(rgb(theme::p().elevated))
                                 .overflow_hidden()
                                 .child(
                                     div()
@@ -374,7 +394,7 @@ impl EasyCatty {
                             div()
                                 .font_family("Consolas")
                                 .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
+                                .text_color(rgb(theme::p().text_muted))
                                 .child(format!(
                                     "{:.0}%  ·  {} / {}  ·  {}/s",
                                     ratio * 100.,

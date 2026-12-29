@@ -146,8 +146,15 @@ impl EasyCatty {
     pub fn paste_panel(&self, id: SessionId, text: &str, cx: &mut Context<Self>) -> Div {
         let target = self
             .current()
-            .and_then(|t| t.connection.as_ref())
-            .map(|c| format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port))
+            .map(|t| {
+                if let Some(c) = &t.connection {
+                    format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port)
+                } else if t.local {
+                    "本地终端 · PowerShell".into()
+                } else {
+                    "离线演示".into()
+                }
+            })
             .unwrap_or_else(|| "离线演示".into());
         let lines = text.lines().count().max(1);
         div()
@@ -155,8 +162,8 @@ impl EasyCatty {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(theme::CANVAS))
-            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme::p().canvas))
+            .text_color(rgb(theme::p().text))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|ui, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
@@ -173,7 +180,7 @@ impl EasyCatty {
                             .justify_between()
                             .pb_2()
                             .border_b_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .child(
                                 div()
                                     .text_base()
@@ -182,15 +189,15 @@ impl EasyCatty {
                             )
                             .child(theme::pill(
                                 format!("{lines} 行 · {} 字节", text.len()),
-                                theme::WARN,
-                                theme::WARN_BG,
+                                theme::p().warn,
+                                theme::p().warn_bg,
                             )),
                     )
                     .child(
                         div()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(target),
                     )
                     .child(
@@ -198,11 +205,11 @@ impl EasyCatty {
                             .px_3()
                             .py_2()
                             .rounded_lg()
-                            .bg(rgba(theme::WARN_BG))
+                            .bg(rgba(theme::p().warn_bg))
                             .border_1()
                             .border_color(rgba(0xfbbf2448))
                             .text_xs()
-                            .text_color(rgb(theme::WARN))
+                            .text_color(rgb(theme::p().warn))
                             .child("↵ 将发送回车，可能立即执行命令。⇥ 表示 Tab。"),
                     )
                     .child(
@@ -213,9 +220,9 @@ impl EasyCatty {
                             .overflow_scroll()
                             .p_3()
                             .rounded_lg()
-                            .bg(rgb(theme::CANVAS))
+                            .bg(rgb(theme::p().canvas))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .font_family("Consolas")
                             .text_xs()
                             .child(text.replace('\t', "⇥").replace('\n', "↵\n")),
@@ -224,7 +231,7 @@ impl EasyCatty {
                         div()
                             .pt_2()
                             .border_t_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .flex()
                             .justify_end()
                             .gap_3()

@@ -56,20 +56,20 @@ impl EasyCatty {
         let (label, color) = match (self.book.identity, self.book.current_identity()) {
             (_, Some(i)) => (
                 format!("{} · {}", i.name, self.book.secret_label()),
-                theme::TEXT,
+                theme::p().text,
             ),
-            (Some(_), _) => ("身份缺失 · 点击重新绑定".to_string(), theme::DANGER),
-            _ => ("选择或新建身份".to_string(), theme::TEXT_MUTED),
+            (Some(_), _) => ("身份缺失 · 点击重新绑定".to_string(), theme::p().danger),
+            _ => ("选择或新建身份".to_string(), theme::p().text_muted),
         };
         div()
             .id("manage-identities")
             .h(px(34.))
             .px_3()
             .rounded_lg()
-            .bg(rgb(theme::INPUT_BG))
+            .bg(rgb(theme::p().input_bg))
             .border_1()
-            .border_color(rgb(theme::BORDER))
-            .hover(|s| s.bg(rgb(theme::ELEVATED)))
+            .border_color(rgb(theme::p().border))
+            .hover(|s| s.bg(rgb(theme::p().elevated)))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -82,7 +82,7 @@ impl EasyCatty {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icons::icon("key", 14., theme::TEXT_MUTED))
+                    .child(icons::icon("key", 14., theme::p().text_muted))
                     .child(
                         div()
                             .flex_1()
@@ -93,7 +93,7 @@ impl EasyCatty {
                             .child(label),
                     ),
             )
-            .child(icons::icon("chevron-right", 14., theme::TEXT_DIM))
+            .child(icons::icon("chevron-right", 14., theme::p().text_dim))
             .on_click(cx.listener(|ui, _, w, cx| {
                 ui.error = ui.book.refresh().err();
                 if ui.error.is_none() {
@@ -114,7 +114,7 @@ impl EasyCatty {
             let mut affected = Vec::new();
             let mut card = theme::section_card()
                 .max_w(px(560.))
-                .bg(rgb(theme::SURFACE))
+                .bg(rgb(theme::p().surface))
                 .child(theme::section_label("删除身份确认"))
                 .child(theme::alert(
                     "确认删除此身份？关联主机保留，已记住的凭据会清除。",
@@ -126,11 +126,11 @@ impl EasyCatty {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .bg(rgb(theme::CANVAS))
+                        .bg(rgb(theme::p().canvas))
                         .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
+                        .text_color(rgb(theme::p().text_muted))
                         .child(format!("{} · {}", h.name, h.label())),
                 );
             }
@@ -168,7 +168,7 @@ impl EasyCatty {
         let mut list = theme::section_card()
             .flex_1()
             .min_w_0()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(theme::p().surface))
             .child(
                 div()
                     .flex()
@@ -183,8 +183,8 @@ impl EasyCatty {
                             .child(theme::section_label("已保存身份"))
                             .child(theme::pill(
                                 format!("{}", b.identities.len()),
-                                theme::TEXT_MUTED,
-                                theme::ACCENT_BG,
+                                theme::p().text_muted,
+                                theme::p().accent_bg,
                             )),
                     )
                     .child(
@@ -200,7 +200,7 @@ impl EasyCatty {
                 div()
                     .py_6()
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_DIM))
+                    .text_color(rgb(theme::p().text_dim))
                     .text_center()
                     .child("尚未保存身份，可在右侧新建用户名或加密 OpenSSH 私钥配置。"),
             );
@@ -209,9 +209,9 @@ impl EasyCatty {
                 let id = i.id;
                 let used = b.rows.iter().filter(|h| h.identity == Some(id)).count();
                 let (kind, k_fg, k_bg) = if i.key_path.is_empty() {
-                    ("密码", theme::INFO, theme::INFO_BG)
+                    ("密码", theme::p().info, theme::p().info_bg)
                 } else {
-                    ("加密私钥", theme::ACCENT_TEXT, theme::ACCENT_BG)
+                    ("加密私钥", theme::p().accent_text, theme::p().accent_bg)
                 };
                 list = list.child(
                     div()
@@ -221,9 +221,9 @@ impl EasyCatty {
                         .px_3()
                         .py(px(10.))
                         .rounded_lg()
-                        .bg(rgb(theme::CANVAS))
+                        .bg(rgb(theme::p().canvas))
                         .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(theme::p().border_subtle))
                         .child(icons::icon("key", 15., k_fg))
                         .child(
                             div()
@@ -237,7 +237,7 @@ impl EasyCatty {
                                         .truncate()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(theme::TEXT))
+                                        .text_color(rgb(theme::p().text))
                                         .child(i.name.clone()),
                                 )
                                 .child(
@@ -245,7 +245,7 @@ impl EasyCatty {
                                         .truncate()
                                         .font_family("Consolas")
                                         .text_xs()
-                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .text_color(rgb(theme::p().text_muted))
                                         .child(format!("{}  ·  关联 {} 台主机", i.user, used)),
                                 ),
                         )
@@ -274,7 +274,7 @@ impl EasyCatty {
         let create = theme::section_card()
             .w(px(340.))
             .flex_shrink_0()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(theme::p().surface))
             .child(theme::section_label("新建身份"))
             .child(field("新身份名称", &b.identity_name, 0))
             .child(field("身份用户名", &b.identity_user, 1))
@@ -323,7 +323,7 @@ impl EasyCatty {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child("选择后回到主机表单，保存主机才会写入关联。"),
                     )
                     .child(
@@ -352,16 +352,16 @@ impl EasyCatty {
                 div()
                     .font_family("Consolas")
                     .text_sm()
-                    .text_color(rgb(theme::TEXT))
+                    .text_color(rgb(theme::p().text))
                     .child(format!("{} : {}", old.host, old.port)),
             )
             .child(
                 div()
                     .p_3()
                     .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
+                    .bg(rgb(theme::p().canvas))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -369,26 +369,26 @@ impl EasyCatty {
                     .text_xs()
                     .child(
                         div()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(format!("原：{}", old.pin)),
                     )
                     .child(
                         div()
-                            .text_color(rgb(theme::WARN))
+                            .text_color(rgb(theme::p().warn))
                             .child(format!("新：{}", new.pin)),
                     ),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
+                    .text_color(rgb(theme::p().text_muted))
                     .child("请先向管理员独立核实。更新会影响同地址和端口的主机，并清除所记凭据，不会自动登录。"),
             )
             .child(
                 div()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .justify_end()
                     .gap_2()
@@ -432,7 +432,7 @@ impl EasyCatty {
             return row.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_DIM))
+                    .text_color(rgb(theme::p().text_dim))
                     .child("仅本次使用。要记住凭据，请先保存主机。"),
             );
         };

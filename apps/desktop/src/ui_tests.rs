@@ -59,6 +59,7 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
                 id: 1,
                 connection: None,
                 online: true,
+                local: false,
             }],
             Some(1),
         ),
@@ -288,6 +289,7 @@ fn tab_switch_requires_fresh_frame_and_disconnect_is_local(cx: &mut TestAppConte
                     id,
                     connection: None,
                     online: true,
+                    local: false,
                 })
                 .collect(),
             Some(active),
@@ -344,6 +346,7 @@ fn clipboard_never_sends_unconfirmed_or_retargeted_input(cx: &mut TestAppContext
                     id,
                     connection: None,
                     online: true,
+                    local: false,
                 })
                 .collect(),
             Some(id),
@@ -457,6 +460,7 @@ fn history_scroll_search_and_zoom_never_type_the_query(cx: &mut TestAppContext) 
                         id: 1,
                         connection: None,
                         online: true,
+                        local: false,
                     }],
                     Some(1),
                 ),
@@ -518,6 +522,7 @@ fn sftp_rejects_stale_folders_and_paths_do_not_enter_the_shell(cx: &mut TestAppC
             let tab = Tab {
                 id: 1,
                 online: true,
+                local: false,
                 connection: Some(Connection {
                     target,
                     identity: None,
@@ -590,6 +595,7 @@ fn transfer_needs_two_open_folders_and_a_fresh_confirmation(cx: &mut TestAppCont
             let tab = Tab {
                 id: 1,
                 online: true,
+                local: false,
                 connection: Some(Connection {
                     target: target.clone(),
                     identity: None,

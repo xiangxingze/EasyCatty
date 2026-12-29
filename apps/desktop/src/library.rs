@@ -32,6 +32,14 @@ pub struct Identity {
     pub key_path: String,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Snippet {
+    pub id: i64,
+    pub name: String,
+    pub category: String,
+    pub command: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
     All,
@@ -110,10 +118,10 @@ impl Library {
         let version: i32 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| READ)?;
-        if app != 1162040321 || !matches!(version, 1 | 2) {
+        if app != 1162040321 || !matches!(version, 1 | 2 | 3) {
             return Err(READ);
         }
-        if version == 1 {
+        if version < 3 {
             Self::migrate(&db, path)?.commit().map_err(|_| WRITE)?;
         }
         Ok(Self(db))
@@ -146,15 +154,27 @@ impl Library {
     ALTER TABLE hosts ADD COLUMN protected BLOB;
     PRAGMA user_version = 2;";
 
+    const UPGRADE_V3: &str = "CREATE TABLE snippets(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL
+    );
+    PRAGMA user_version = 3;";
+
     fn create(db: &Connection) -> Result<()> {
         let tx = db.unchecked_transaction().map_err(|_| WRITE)?;
         tx.execute_batch(Self::SCHEMA_V1).map_err(|_| WRITE)?;
         tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
+        tx.execute_batch(Self::UPGRADE_V3).map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
 
     fn migrate<'a>(db: &'a Connection, path: &Path) -> Result<rusqlite::Transaction<'a>> {
         const BACKUP: &str = "迁移前备份失败，请检查磁盘空间和权限后重试。";
+        let version: i32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| READ)?;
         let tmp = tempfile::Builder::new()
             .prefix("before-migration-")
             .suffix(".sqlite3")
@@ -174,7 +194,12 @@ impl Library {
         drop(copy);
         tmp.keep().map_err(|_| BACKUP)?;
         let tx = db.unchecked_transaction().map_err(|_| WRITE)?;
-        tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
+        if version < 2 {
+            tx.execute_batch(Self::UPGRADE).map_err(|_| WRITE)?;
+        }
+        if version < 3 {
+            tx.execute_batch(Self::UPGRADE_V3).map_err(|_| WRITE)?;
+        }
         Ok(tx)
     }
 
@@ -403,6 +428,75 @@ impl Library {
     pub fn remove(&self, id: i64) -> Result<()> {
         self.0
             .execute("DELETE FROM hosts WHERE id=?1", [id])
+            .map_err(|_| WRITE)?;
+        Ok(())
+    }
+
+    pub fn snippets(&self) -> Result<Vec<Snippet>> {
+        let mut q = self
+            .0
+            .prepare(
+                "SELECT id,name,category,command FROM snippets
+                 ORDER BY category COLLATE NOCASE,name COLLATE NOCASE,id",
+            )
+            .map_err(|_| READ)?;
+        q.query_map([], |r| {
+            Ok(Snippet {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                command: r.get(3)?,
+            })
+        })
+        .map_err(|_| READ)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|_| READ)
+    }
+
+    pub fn save_snippet(&self, id: i64, name: &str, category: &str, command: &str) -> Result<i64> {
+        let name = name.trim();
+        let category = category.trim();
+        let command = command.replace("\r\n", "\n").replace('\r', "\n");
+        if name.is_empty() || name.len() > 128 {
+            return Err("请填写 1–128 字节的片段名称。");
+        }
+        if category.len() > 64 {
+            return Err("分组名称不能超过 64 字节。");
+        }
+        if command.trim().is_empty()
+            || command.len() > 16_384
+            || command
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err("请填写有效的命令内容（不超过 16 KiB，不含非法控制字符）。");
+        }
+        if id == 0 {
+            self.0
+                .execute(
+                    "INSERT INTO snippets(name,category,command) VALUES(?1,?2,?3)",
+                    params![name, category, command],
+                )
+                .map_err(|_| WRITE)?;
+            Ok(self.0.last_insert_rowid())
+        } else {
+            let n = self
+                .0
+                .execute(
+                    "UPDATE snippets SET name=?1,category=?2,command=?3 WHERE id=?4",
+                    params![name, category, command, id],
+                )
+                .map_err(|_| WRITE)?;
+            if n == 0 {
+                return Err("未找到要更新的命令片段。");
+            }
+            Ok(id)
+        }
+    }
+
+    pub fn remove_snippet(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM snippets WHERE id=?1", [id])
             .map_err(|_| WRITE)?;
         Ok(())
     }
@@ -703,5 +797,32 @@ mod tests {
         db.save(&a, false).unwrap();
         db.save(&b, false).unwrap();
         assert!(db.hosts().unwrap().iter().all(|h| h.identity != Some(id)));
+    }
+
+    #[test]
+    fn snippets_crud_and_v2_migration_preserve_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.sqlite3");
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(Library::SCHEMA_V1).unwrap();
+        raw.execute_batch(Library::UPGRADE).unwrap();
+        drop(raw);
+
+        let db = Library::open(&path).unwrap();
+        assert!(db.snippets().unwrap().is_empty());
+        let id = db
+            .save_snippet(0, "查看监听端口", "网络", "ss -tulpn")
+            .unwrap();
+        let list = db.snippets().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id);
+        assert_eq!(list[0].command, "ss -tulpn");
+
+        db.save_snippet(id, "查看监听端口", "系统", "netstat -ano")
+            .unwrap();
+        assert_eq!(db.snippets().unwrap()[0].command, "netstat -ano");
+        assert!(db.save_snippet(0, "", "", "echo hi").is_err());
+        db.remove_snippet(id).unwrap();
+        assert!(db.snippets().unwrap().is_empty());
     }
 }

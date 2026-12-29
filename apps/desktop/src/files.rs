@@ -191,17 +191,17 @@ impl EasyCatty {
             .h(px(HEIGHT))
             .gap_2()
             .p_2()
-            .bg(rgb(theme::CHROME))
+            .bg(rgb(theme::p().chrome))
             .border_t_1()
-            .border_color(rgb(theme::BORDER_SUBTLE));
+            .border_color(rgb(theme::p().border_subtle));
         for side in [Side::Local, Side::Remote] {
             let index = side as usize;
             let pane = &panes[index];
             let up = pane.folder.as_ref().map(|f| parent(side, &f.path));
             let (title, badge_fg, badge_bg) = if side == Side::Local {
-                ("本机", theme::INFO, theme::INFO_BG)
+                ("本机", theme::p().info, theme::p().info_bg)
             } else {
-                ("远程", theme::ACCENT_TEXT, theme::ACCENT_BG)
+                ("远程", theme::p().accent_text, theme::p().accent_bg)
             };
             let mut panel =
                 div()
@@ -213,8 +213,8 @@ impl EasyCatty {
                     .gap_2()
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .bg(rgb(theme::SURFACE))
+                    .border_color(rgb(theme::p().border_subtle))
+                    .bg(rgb(theme::p().surface))
                     .text_xs()
                     .child(
                         div()
@@ -275,7 +275,7 @@ impl EasyCatty {
                 panel.child(
                     div()
                         .py_4()
-                        .text_color(rgb(theme::TEXT_MUTED))
+                        .text_color(rgb(theme::p().text_muted))
                         .child("正在读取目录…"),
                 )
             } else if let Some(error) = pane.error {
@@ -286,7 +286,7 @@ impl EasyCatty {
                     panel.debug_selector(|| format!("empty-{index}")).child(
                         div()
                             .py_4()
-                            .text_color(rgb(theme::TEXT_DIM))
+                            .text_color(rgb(theme::p().text_dim))
                             .child("没有可显示的普通文件或文件夹。"),
                     )
                 } else {
@@ -308,14 +308,14 @@ impl EasyCatty {
                                             .gap_2()
                                             .h(px(28.))
                                             .rounded_md()
-                                            .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                            .hover(|s| s.bg(rgb(theme::p().elevated)))
                                             .child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(rgb(if entry.dir {
-                                                        theme::ACCENT_TEXT
+                                                        theme::p().accent_text
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::p().text_dim
                                                     }))
                                                     .child(if entry.dir { "▸" } else { "·" }),
                                             )
@@ -325,9 +325,9 @@ impl EasyCatty {
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_color(rgb(if entry.dir {
-                                                        theme::TEXT
+                                                        theme::p().text
                                                     } else {
-                                                        theme::TEXT_MUTED
+                                                        theme::p().text_muted
                                                     }))
                                                     .child(entry.name.clone()),
                                             );
@@ -337,7 +337,7 @@ impl EasyCatty {
                                                 .child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(theme::ACCENT_TEXT))
+                                                        .text_color(rgb(theme::p().accent_text))
                                                         .child("目录 ›"),
                                                 )
                                                 .on_click(cx.listener(move |ui, _, _, cx| {
@@ -349,7 +349,7 @@ impl EasyCatty {
                                                 div()
                                                     .font_family("Consolas")
                                                     .text_xs()
-                                                    .text_color(rgb(theme::TEXT_DIM))
+                                                    .text_color(rgb(theme::p().text_dim))
                                                     .child(theme::format_bytes(entry.size)),
                                             )
                                             .cursor_pointer()
@@ -359,8 +359,8 @@ impl EasyCatty {
                                                 } else {
                                                     "← 下载"
                                                 },
-                                                theme::INFO,
-                                                theme::INFO_BG,
+                                                theme::p().info,
+                                                theme::p().info_bg,
                                             ))
                                             .on_click(
                                                 cx.listener(move |ui, _, _, cx| {
@@ -380,7 +380,7 @@ impl EasyCatty {
                 panel.child(
                     div()
                         .py_4()
-                        .text_color(rgb(theme::TEXT_DIM))
+                        .text_color(rgb(theme::p().text_dim))
                         .child("输入目录路径后点“打开”。"),
                 )
             };

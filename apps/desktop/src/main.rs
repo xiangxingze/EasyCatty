@@ -5,6 +5,8 @@ mod files;
 mod hosts;
 mod icons;
 pub(crate) mod library;
+mod snippets;
+mod ssh_config;
 mod tabs;
 mod terminal;
 mod theme;
@@ -52,6 +54,8 @@ enum Page {
     Form,
     Maintenance,
     Identities,
+    Snippets,
+    ImportSsh,
     PinChange(Target, Target),
     Waiting(&'static str),
     Password(Entity<InputState>),
@@ -95,6 +99,7 @@ pub(crate) struct EasyCatty {
     browse_ticket: u64,
     jobs: Vec<protocol::files::Transfer>,
     queue_visible: bool,
+    snippets_visible: bool,
     proposed: Option<(SessionId, protocol::files::Plan, bool)>,
 }
 
@@ -190,6 +195,7 @@ impl EasyCatty {
             browse_ticket: 0,
             jobs: vec![],
             queue_visible: false,
+            snippets_visible: false,
             proposed: None,
         }
     }
@@ -207,6 +213,7 @@ impl EasyCatty {
         self.paste = None;
         self.proposed = None;
         self.queue_visible = false;
+        self.snippets_visible = false;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -413,6 +420,34 @@ impl EasyCatty {
         cx.notify();
     }
 
+    pub(crate) fn open_local_terminal(&mut self, cx: &mut Context<Self>) {
+        if !self.composition.is_empty() {
+            self.error = Some("请先完成或取消当前输入法组词。");
+            cx.notify();
+            return;
+        }
+        self.queue_visible = false;
+        self.drawer = None;
+        self.submit(Request::Local, "正在启动本地终端…", cx);
+    }
+
+    pub(crate) fn open_quick_prefill(
+        &mut self,
+        q: ssh_config::QuickTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick_connect(w, cx);
+        self.host.update(cx, |s, cx| s.set_value(q.host, w, cx));
+        self.port
+            .update(cx, |s, cx| s.set_value(q.port.to_string(), w, cx));
+        if !q.user.is_empty() {
+            self.user.update(cx, |s, cx| s.set_value(q.user, w, cx));
+        }
+        self.pin.update(cx, |s, cx| s.focus(w, cx));
+        cx.notify();
+    }
+
     fn login(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.error = self.authenticate(false, cx).err();
         cx.notify();
@@ -429,7 +464,7 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
             div()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme::TEXT_MUTED))
+                .text_color(rgb(theme::p().text_muted))
                 .child(label),
         )
         .child(Input::new(state).tab_index(index))
@@ -480,6 +515,16 @@ impl Render for EasyCatty {
                 .flex()
                 .child(self.nav_rail(cx))
                 .child(self.workspace_page("身份与密钥", self.identity_panel(cx))),
+            Page::Snippets => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.workspace_page("命令片段", self.snippets_panel(cx))),
+            Page::ImportSsh => div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.workspace_page("导入 OpenSSH 配置", self.ssh_import_panel(cx))),
             Page::PinChange(old, new) => {
                 let mut card = theme::card_chrome(520.).child(self.pin_panel(old, new, cx));
                 if let Some(error) = self.error {
@@ -497,9 +542,9 @@ impl Render for EasyCatty {
                             .px_3()
                             .py_2()
                             .rounded_lg()
-                            .bg(rgba(theme::SUCCESS_BG))
+                            .bg(rgba(theme::p().success_bg))
                             .border_1()
-                            .border_color(rgba(theme::SUCCESS_BORDER))
+                            .border_color(rgba(theme::p().success_border))
                             .child(
                                 div()
                                     .flex()
@@ -507,15 +552,15 @@ impl Render for EasyCatty {
                                     .gap_2()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::SUCCESS_TEXT))
-                                    .child(theme::dot(theme::SUCCESS))
+                                    .text_color(rgb(theme::p().success_text))
+                                    .child(theme::dot(theme::p().success))
                                     .child("主机指纹已核实"),
                             )
                             .child(
                                 div()
                                     .font_family("Consolas")
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child(format!(
                                         "{}@{}:{}",
                                         self.user.read(cx).value(),
@@ -530,7 +575,7 @@ impl Render for EasyCatty {
                         div()
                             .pt_2()
                             .border_t_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .flex()
                             .justify_between()
                             .child(Button::new("cancel").small().label("返回").on_click(
@@ -560,8 +605,8 @@ impl Render for EasyCatty {
                         .items_center()
                         .gap_3()
                         .text_sm()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(theme::dot(theme::ACCENT))
+                        .text_color(rgb(theme::p().text_muted))
+                        .child(theme::dot(theme::p().accent))
                         .child(*label),
                 ),
             ),
@@ -576,7 +621,7 @@ impl Render for EasyCatty {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(*reason),
                     )
                     .child(
@@ -601,8 +646,8 @@ impl EasyCatty {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::CANVAS))
-            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme::p().canvas))
+            .text_color(rgb(theme::p().text))
             .child(self.tab_bar(window, cx))
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -614,7 +659,7 @@ impl EasyCatty {
             .items_center()
             .justify_center()
             .p_6()
-            .bg(rgb(theme::CANVAS))
+            .bg(rgb(theme::p().canvas))
             .child(card)
     }
 
@@ -623,7 +668,7 @@ impl EasyCatty {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(rgb(theme::CANVAS))
+            .bg(rgb(theme::p().canvas))
             .flex()
             .flex_col()
             .child(
@@ -631,16 +676,16 @@ impl EasyCatty {
                     .h(px(56.))
                     .flex_shrink_0()
                     .px_6()
-                    .bg(rgb(theme::CANVAS))
+                    .bg(rgb(theme::p().canvas))
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .child(
                         div()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
+                            .text_color(rgb(theme::p().text))
                             .child(title),
                     ),
             )
@@ -674,19 +719,19 @@ impl EasyCatty {
         };
         let icon_name = if quick { "bolt" } else { "server" };
         let badge = if quick {
-            ("临时会话", theme::INFO, theme::INFO_BG)
+            ("临时会话", theme::p().info, theme::p().info_bg)
         } else if self.book.is_saved() {
-            ("已保存", theme::SUCCESS_TEXT, theme::SUCCESS_BG)
+            ("已保存", theme::p().success_text, theme::p().success_bg)
         } else {
-            ("新建", theme::ACCENT_TEXT, theme::ACCENT_BG)
+            ("新建", theme::p().accent_text, theme::p().accent_bg)
         };
         div()
             .w(px(396.))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(theme::SURFACE))
+            .bg(rgb(theme::p().surface))
             .border_l_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(rgb(theme::p().border))
             .shadow_lg()
             .flex()
             .flex_col()
@@ -695,9 +740,9 @@ impl EasyCatty {
                     .h(px(56.))
                     .flex_shrink_0()
                     .px_4()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(theme::p().surface))
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -709,7 +754,7 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icons::icon(icon_name, 15., theme::ACCENT_TEXT))
+                            .child(icons::icon(icon_name, 15., theme::p().accent_text))
                             .child(
                                 div()
                                     .flex_1()
@@ -717,7 +762,7 @@ impl EasyCatty {
                                     .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT))
+                                    .text_color(rgb(theme::p().text))
                                     .child(heading),
                             ),
                     )
@@ -737,8 +782,8 @@ impl EasyCatty {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                                    .child(icons::icon("win-close", 12., theme::TEXT_MUTED))
+                                    .hover(|s| s.bg(rgb(theme::p().elevated)))
+                                    .child(icons::icon("win-close", 12., theme::p().text_muted))
                                     .on_click(cx.listener(|ui, _, _, cx| ui.close_drawer(cx))),
                             ),
                     ),
@@ -773,7 +818,7 @@ impl EasyCatty {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::TEXT_MUTED))
+                                            .text_color(rgb(theme::p().text_muted))
                                             .child("认证身份"),
                                     )
                                     .child(self.identity_button(cx)),
@@ -785,8 +830,8 @@ impl EasyCatty {
                                     .items_center()
                                     .gap_1()
                                     .text_xs()
-                                    .text_color(rgb(theme::TEXT_DIM))
-                                    .child(icons::icon("shield", 12., theme::TEXT_DIM))
+                                    .text_color(rgb(theme::p().text_dim))
+                                    .child(icons::icon("shield", 12., theme::p().text_dim))
                                     .child("需独立核实指纹，通过后才使用凭据"),
                             ),
                     )
@@ -810,9 +855,9 @@ impl EasyCatty {
                 div()
                     .flex_shrink_0()
                     .p_4()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(theme::p().surface))
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .flex_col()
                     .gap_2()

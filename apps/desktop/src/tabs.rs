@@ -70,10 +70,10 @@ impl EasyCatty {
             .flex_shrink_0()
             .gap_1()
             .h(px(HEIGHT))
-            .bg(rgb(theme::CHROME))
+            .bg(rgb(theme::p().chrome))
             .border_b_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
-            .text_color(rgb(theme::TEXT))
+            .border_color(rgb(theme::p().border_subtle))
+            .text_color(rgb(theme::p().text))
             .child(
                 div()
                     .w(px(if in_terminal { 142. } else { 224. }))
@@ -81,7 +81,7 @@ impl EasyCatty {
                     .flex_shrink_0()
                     .px_4()
                     .border_r_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::p().border_subtle))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -91,19 +91,19 @@ impl EasyCatty {
                             .w(px(24.))
                             .h(px(24.))
                             .rounded_md()
-                            .bg(rgba(theme::ACCENT_BG))
+                            .bg(rgba(theme::p().accent_bg))
                             .border_1()
-                            .border_color(rgba(theme::ACCENT_BORDER))
+                            .border_color(rgba(theme::p().accent_border))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icons::icon("terminal", 14., theme::ACCENT_TEXT)),
+                            .child(icons::icon("terminal", 14., theme::p().accent_text)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
+                            .text_color(rgb(theme::p().text))
                             .child("EasyCatty"),
                     ),
             )
@@ -116,16 +116,16 @@ impl EasyCatty {
                     .rounded_md()
                     .border_1()
                     .border_color(if on_hub {
-                        rgb(theme::BORDER)
+                        rgb(theme::p().border)
                     } else {
-                        rgb(theme::CHROME)
+                        rgb(theme::p().chrome)
                     })
                     .bg(rgb(if on_hub {
-                        theme::SURFACE
+                        theme::p().surface
                     } else {
-                        theme::CHROME
+                        theme::p().chrome
                     }))
-                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .hover(|s| s.bg(rgb(theme::p().elevated)))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -134,9 +134,9 @@ impl EasyCatty {
                         "home",
                         13.,
                         if on_hub {
-                            theme::ACCENT_TEXT
+                            theme::p().accent_text
                         } else {
-                            theme::TEXT_MUTED
+                            theme::p().text_muted
                         },
                     ))
                     .child(
@@ -148,9 +148,9 @@ impl EasyCatty {
                                 FontWeight::NORMAL
                             })
                             .text_color(rgb(if on_hub {
-                                theme::TEXT
+                                theme::p().text
                             } else {
-                                theme::TEXT_MUTED
+                                theme::p().text_muted
                             }))
                             .child("工作台"),
                     )
@@ -183,10 +183,7 @@ impl EasyCatty {
         }
         for tab in self.tabs.iter().skip(start).take(cap) {
             let id = tab.id;
-            let title = tab
-                .connection
-                .as_ref()
-                .map_or("离线演示", |c| c.target.host.as_str());
+            let title = tab.label();
             let selected = self.active == Some(id);
             bar = bar.child(
                 div()
@@ -195,20 +192,20 @@ impl EasyCatty {
                     .rounded_md()
                     .border_1()
                     .border_color(if selected {
-                        rgb(theme::BORDER)
+                        rgb(theme::p().border)
                     } else {
-                        rgb(theme::CHROME)
+                        rgb(theme::p().chrome)
                     })
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_2()
                     .bg(rgb(if selected {
-                        theme::SURFACE
+                        theme::p().surface
                     } else {
-                        theme::CHROME
+                        theme::p().chrome
                     }))
-                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .hover(|s| s.bg(rgb(theme::p().elevated)))
                     .child(
                         div()
                             .id(("session", id as usize))
@@ -220,9 +217,9 @@ impl EasyCatty {
                             .items_center()
                             .gap_2()
                             .child(theme::dot(if tab.online {
-                                theme::SUCCESS
+                                theme::p().success
                             } else {
-                                theme::DANGER
+                                theme::p().danger
                             }))
                             .child(
                                 div()
@@ -236,11 +233,11 @@ impl EasyCatty {
                                         FontWeight::NORMAL
                                     })
                                     .text_color(rgb(if !tab.online {
-                                        theme::DANGER
+                                        theme::p().danger
                                     } else if selected {
-                                        theme::TEXT
+                                        theme::p().text
                                     } else {
-                                        theme::TEXT_MUTED
+                                        theme::p().text_muted
                                     }))
                                     .child(format!("{id} · {title}")),
                             )
@@ -256,8 +253,8 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(rgba(theme::DANGER_BG)))
-                            .child(icons::icon("win-close", 11., theme::TEXT_DIM))
+                            .hover(|s| s.bg(rgba(theme::p().danger_bg)))
+                            .child(icons::icon("win-close", 11., theme::p().text_dim))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.closing = Some(Close::Tab(id));
                                 cx.notify();
@@ -289,8 +286,8 @@ impl EasyCatty {
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                .child(icons::icon("plus", 14., theme::TEXT_MUTED))
+                .hover(|s| s.bg(rgb(theme::p().elevated)))
+                .child(icons::icon("plus", 14., theme::p().text_muted))
                 .on_click(cx.listener(|ui, _, w, cx| {
                     if !ui.composition.is_empty() {
                         return;
@@ -304,12 +301,48 @@ impl EasyCatty {
                     }
                 })),
         );
+        bar = bar.child(
+            div()
+                .id("new-local-tab")
+                .w(px(28.))
+                .h(px(28.))
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(rgb(theme::p().elevated)))
+                .child(icons::icon("terminal", 14., theme::p().text_muted))
+                .on_click(cx.listener(|ui, _, _, cx| ui.open_local_terminal(cx))),
+        );
         let maximized = w.is_maximized();
         bar.child(
             div()
                 .flex_1()
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            div()
+                .id("toggle-theme")
+                .w(px(30.))
+                .h(px(28.))
+                .mr_1()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(rgb(theme::p().elevated)))
+                .child(icons::icon(
+                    if theme::is_light() { "moon" } else { "sun" },
+                    14.,
+                    theme::p().text_muted,
+                ))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    theme::toggle(cx);
+                    cx.notify();
+                })),
         )
         .when(!self.tabs.is_empty(), |bar| {
             bar.child(
@@ -340,8 +373,8 @@ impl EasyCatty {
                         .items_center()
                         .justify_center()
                         .window_control_area(WindowControlArea::Min)
-                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                        .child(icons::icon("win-min", 13., theme::TEXT_MUTED)),
+                        .hover(|s| s.bg(rgb(theme::p().elevated)))
+                        .child(icons::icon("win-min", 13., theme::p().text_muted)),
                 )
                 .child(
                     div()
@@ -352,11 +385,11 @@ impl EasyCatty {
                         .items_center()
                         .justify_center()
                         .window_control_area(WindowControlArea::Max)
-                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                        .hover(|s| s.bg(rgb(theme::p().elevated)))
                         .child(icons::icon(
                             if maximized { "win-restore" } else { "win-max" },
                             13.,
-                            theme::TEXT_MUTED,
+                            theme::p().text_muted,
                         )),
                 )
                 .child(
@@ -369,7 +402,7 @@ impl EasyCatty {
                         .justify_center()
                         .window_control_area(WindowControlArea::Close)
                         .hover(|s| s.bg(rgb(0xdc2626)))
-                        .child(icons::icon("win-close", 13., theme::TEXT_MUTED)),
+                        .child(icons::icon("win-close", 13., theme::p().text_muted)),
                 ),
         )
     }
@@ -382,8 +415,15 @@ impl EasyCatty {
                     .tabs
                     .iter()
                     .find(|t| t.id == id)
-                    .and_then(|t| t.connection.as_ref())
-                    .map(|c| format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port))
+                    .map(|t| {
+                        if let Some(c) = &t.connection {
+                            format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port)
+                        } else if t.local {
+                            "本地终端 · PowerShell".into()
+                        } else {
+                            "离线演示".into()
+                        }
+                    })
                     .unwrap_or_else(|| "离线演示".into());
                 let busy = self
                     .jobs
@@ -401,18 +441,18 @@ impl EasyCatty {
                             .px_3()
                             .py_2()
                             .rounded_lg()
-                            .bg(rgb(theme::CANVAS))
+                            .bg(rgb(theme::p().canvas))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .border_color(rgb(theme::p().border_subtle))
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(target),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_color(rgb(theme::p().text_muted))
                             .child(if busy {
                                 "该标签有传输任务，请先等待完成或在队列中取消。"
                             } else {
@@ -450,16 +490,16 @@ impl EasyCatty {
                             .gap_2()
                             .child(theme::pill(
                                 format!("{count} 个在线会话"),
-                                theme::ACCENT_TEXT,
-                                theme::ACCENT_BG,
+                                theme::p().accent_text,
+                                theme::p().accent_bg,
                             ))
                             .child(theme::pill(
                                 format!("{jobs} 个活动传输"),
-                                theme::INFO,
-                                theme::INFO_BG,
+                                theme::p().info,
+                                theme::p().info_bg,
                             )),
                     )
-                    .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(
+                    .child(div().text_sm().text_color(rgb(theme::p().text_muted)).child(
                         "保留时会话与传输将在后台继续；全部退出将断开所有连接并中断未完成的传输。",
                     ))
                     .child(
@@ -501,8 +541,8 @@ impl EasyCatty {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(theme::CANVAS))
-            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme::p().canvas))
+            .text_color(rgb(theme::p().text))
             .child(panel)
     }
 }
