@@ -823,3 +823,106 @@ fn stage_d_monitor_updates_and_ai_inserts_without_newline(cx: &mut TestAppContex
         });
     });
 }
+
+#[gpui::test]
+fn agent_exec_modes_auto_and_ask_flow(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let tabs = vec![protocol::Tab {
+        id: 1,
+        online: true,
+        local: true,
+        log_file: None,
+        connection: None,
+    }];
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(Update::Layout(tabs, Some(1)), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            // Ensure deterministic offline-ops-plan mode regardless of host environment.
+            ui.ai.has_key = false;
+            ui.ai.config.base_url = "https://api.openai.com/v1".into();
+            ui.ai.config.mode = crate::ai::ExecMode::Auto;
+
+            // Auto mode executes read-only checks immediately and stores real output.
+            ui.send_ai_prompt(Some("执行主机健康巡检"), cx);
+            let Request::ExecCommand(1, ticket1, cmd1) = rx.try_recv().unwrap() else {
+                panic!("expected ExecCommand in Auto mode");
+            };
+            assert!(!cmd1.is_empty());
+            ui.apply(
+                Update::CommandResult(
+                    1,
+                    ticket1,
+                    Ok(protocol::ExecResult {
+                        stdout: "CSName : LAB-PC\n".into(),
+                        stderr: String::new(),
+                        exit_code: Some(0),
+                        truncated: false,
+                    }),
+                ),
+                w,
+                cx,
+            );
+            let first_card = ui
+                .ai
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    crate::ai::AgentItem::Tool(c) => Some(c),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(first_card.status, crate::ai::ToolStatus::Done);
+            assert!(first_card.stdout.contains("LAB-PC"));
+
+            // Drain any queued second step in Auto mode, then verify Ask mode approval/rejection.
+            ui.stop_ai_run(cx);
+            while rx.try_recv().is_ok() {}
+            ui.clear_ai_chat(cx);
+            ui.ai.config.mode = crate::ai::ExecMode::Ask;
+            ui.send_ai_prompt(Some("排查监听端口与进程"), cx);
+            assert!(rx.try_recv().is_err(), "Ask mode must wait for approval");
+            let card_ids: Vec<u64> = ui
+                .ai
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    crate::ai::AgentItem::Tool(c) => Some(c.id),
+                    _ => None,
+                })
+                .collect();
+            assert!(card_ids.len() >= 2);
+            ui.approve_ai_tool(card_ids[0], cx);
+            let Request::ExecCommand(1, ticket2, _) = rx.try_recv().unwrap() else {
+                panic!("expected ExecCommand after approve_ai_tool");
+            };
+            ui.apply(
+                Update::CommandResult(
+                    1,
+                    ticket2,
+                    Ok(protocol::ExecResult {
+                        stdout: "LocalPort 8080\n".into(),
+                        stderr: String::new(),
+                        exit_code: Some(0),
+                        truncated: false,
+                    }),
+                ),
+                w,
+                cx,
+            );
+            // Second tool stays PendingApproval in Ask mode until explicitly rejected.
+            assert!(rx.try_recv().is_err());
+            ui.reject_ai_tool(card_ids[1], cx);
+            let second = ui
+                .ai
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    crate::ai::AgentItem::Tool(c) if c.id == card_ids[1] => Some(c),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(second.status, crate::ai::ToolStatus::Rejected);
+        });
+    });
+}

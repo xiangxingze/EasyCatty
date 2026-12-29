@@ -863,9 +863,9 @@ impl EasyCatty {
                     })
                     .when(online && !frame.demo, |bar| {
                         let btn = Button::new("toggle-ai").xsmall().label(if self.ai_visible {
-                            "收起 AI"
+                            "收起 Agent"
                         } else {
-                            "AI 副驾"
+                            "AI Agent"
                         });
                         let btn = if self.ai_visible {
                             btn.primary()

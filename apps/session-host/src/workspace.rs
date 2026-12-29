@@ -408,6 +408,42 @@ impl Workspace {
                             }
                         }
                     }
+                    Request::ExecCommand(id, ticket, command) => {
+                        let target = self
+                            .sessions
+                            .iter()
+                            .find(|s| s.tab.id == id && s.tab.online)
+                            .map(|s| (s.tab.local, s.transport.clone()));
+                        match target {
+                            Some((true, _)) if folders.len() < 8 => {
+                                folders.spawn(async move {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        exec_local_command(&command, 65_536)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| Err("本机命令执行失败。".into()));
+                                    Update::CommandResult(id, ticket, res)
+                                });
+                            }
+                            Some((false, Some(link))) if folders.len() < 8 => {
+                                folders.spawn(async move {
+                                    let res = link.exec_command(&command, 65_536, 20).await;
+                                    Update::CommandResult(id, ticket, res)
+                                });
+                            }
+                            _ => {
+                                protocol::send(
+                                    &mut writer,
+                                    &Update::CommandResult(
+                                        id,
+                                        ticket,
+                                        Err("当前会话已离线，无法执行命令。".into()),
+                                    ),
+                                )
+                                .await?;
+                            }
+                        }
+                    }
                     Request::Transfer(id, plan, overwrite) => {
                         let target = self
                             .current()
@@ -617,6 +653,90 @@ impl Workspace {
     }
 }
 
+fn read_capped<R: std::io::Read>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let remain = max_bytes.saturating_sub(out.len());
+                if remain > 0 {
+                    out.extend_from_slice(&buf[..n.min(remain)]);
+                }
+                if n > remain {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    (out, truncated)
+}
+
+pub fn exec_local_command(command: &str, max_bytes: usize) -> Result<protocol::ExecResult, String> {
+    use std::process::{Command, Stdio};
+    let script = format!(
+        "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); \
+         $OutputEncoding=[System.Text.UTF8Encoding]::new($false); \
+         {command}"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &script,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动本机 PowerShell：{e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        stdout_pipe
+            .map(|r| read_capped(r, max_bytes))
+            .unwrap_or_default()
+    });
+    let err_handle = std::thread::spawn(move || {
+        stderr_pipe
+            .map(|r| read_capped(r, max_bytes))
+            .unwrap_or_default()
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("本机命令执行超时（>20s）。".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => break Err(format!("等待命令结果失败：{e}")),
+        }
+    };
+    let (out, out_trunc) = out_handle.join().unwrap_or_default();
+    let (err, err_trunc) = err_handle.join().unwrap_or_default();
+    let status = status?;
+    Ok(protocol::ExecResult {
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+        exit_code: status.code(),
+        truncated: out_trunc || err_trunc,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,5 +772,13 @@ mod tests {
         assert_eq!(ws.watched, Some(1));
         ws.close(1);
         assert_eq!(ws.watched, None);
+    }
+
+    #[test]
+    fn local_exec_command_returns_stdout_and_exit_code() {
+        let res = exec_local_command("Write-Output 'easycatty-agent-ok'", 4096).unwrap();
+        assert_eq!(res.exit_code, Some(0));
+        assert!(res.stdout.contains("easycatty-agent-ok"));
+        assert!(!res.truncated);
     }
 }

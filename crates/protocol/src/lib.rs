@@ -9,9 +9,17 @@ pub mod metrics;
 pub mod pipe;
 pub mod tunnels;
 
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub truncated: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
@@ -128,6 +136,7 @@ pub enum Request {
     ReadFile(SessionId, u64, String),
     WriteFile(SessionId, u64, String, String, Option<u32>),
     PollMetrics(SessionId),
+    ExecCommand(SessionId, u64, String),
     Transfer(SessionId, files::Plan, bool),
     CancelTransfer(u64),
     StartTunnel(SessionId, tunnels::Rule),
@@ -165,6 +174,7 @@ pub enum Update {
     FileContent(SessionId, u64, Result<files::TextFile, files::Problem>),
     FileSaved(SessionId, u64, Result<Option<u32>, files::Problem>),
     Metrics(SessionId, Result<metrics::Sample, String>),
+    CommandResult(SessionId, u64, Result<ExecResult, String>),
     Transfers(Vec<files::Transfer>),
     FileError(files::Problem),
     Tunnels(Vec<tunnels::Tunnel>),

@@ -361,6 +361,10 @@ impl EasyCatty {
                 self.metrics_result(id, result, cx);
                 return;
             }
+            Update::CommandResult(id, ticket, result) => {
+                self.ai_command_result(id, ticket, result, cx);
+                return;
+            }
             Update::Disconnected(id) => {
                 if self.active == Some(id) {
                     self.paste = None;
