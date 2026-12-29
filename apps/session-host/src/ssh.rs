@@ -362,6 +362,40 @@ impl Transport {
             .await
             .map_err(|_| Problem::Unavailable)
     }
+
+    /// Runs a read-only command on an independent SSH exec channel without touching the interactive PTY.
+    pub async fn exec_capture(&self, command: &str, max_bytes: usize) -> Result<String, String> {
+        let link = self
+            .handle
+            .upgrade()
+            .ok_or_else(|| "SSH 会话已断开。".to_owned())?;
+        tokio::time::timeout(Duration::from_secs(8), async move {
+            let mut channel = link
+                .channel_open_session()
+                .await
+                .map_err(|_| "无法打开只读监控通道。".to_owned())?;
+            channel
+                .exec(true, command)
+                .await
+                .map_err(|_| "服务器未接受只读采集请求。".to_owned())?;
+            let mut out = Vec::new();
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        let remain = max_bytes.saturating_sub(out.len());
+                        if remain > 0 {
+                            out.extend_from_slice(&data[..data.len().min(remain)]);
+                        }
+                    }
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        })
+        .await
+        .map_err(|_| "监控采集超时。".to_owned())?
+    }
 }
 
 impl Session {

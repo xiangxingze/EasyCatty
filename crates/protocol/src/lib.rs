@@ -4,11 +4,12 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub mod files;
+pub mod metrics;
 #[cfg(windows)]
 pub mod pipe;
 pub mod tunnels;
 
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -126,6 +127,7 @@ pub enum Request {
     Browse(SessionId, files::Browse),
     ReadFile(SessionId, u64, String),
     WriteFile(SessionId, u64, String, String, Option<u32>),
+    PollMetrics(SessionId),
     Transfer(SessionId, files::Plan, bool),
     CancelTransfer(u64),
     StartTunnel(SessionId, tunnels::Rule),
@@ -162,6 +164,7 @@ pub enum Update {
     ),
     FileContent(SessionId, u64, Result<files::TextFile, files::Problem>),
     FileSaved(SessionId, u64, Result<Option<u32>, files::Problem>),
+    Metrics(SessionId, Result<metrics::Sample, String>),
     Transfers(Vec<files::Transfer>),
     FileError(files::Problem),
     Tunnels(Vec<tunnels::Tunnel>),

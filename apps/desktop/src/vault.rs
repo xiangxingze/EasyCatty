@@ -17,12 +17,19 @@ pub fn open(h: &Host, bytes: &[u8]) -> Result<String> {
     String::from_utf8(convert(h, bytes, false)?).map_err(|_| ERROR)
 }
 
+pub fn seal_named(purpose: &str, value: &str) -> Result<Vec<u8>> {
+    let binding = format!("EasyCatty/1/secret/{purpose}");
+    convert_bound(&binding, value.as_bytes(), true)
+}
+
+pub fn open_named(purpose: &str, bytes: &[u8]) -> Result<String> {
+    let binding = format!("EasyCatty/1/secret/{purpose}");
+    String::from_utf8(convert_bound(&binding, bytes, false)?).map_err(|_| ERROR)
+}
+
 const ERROR: &str = "系统凭据不可用。请手动输入，或明确选择忘记凭据。";
 
 fn convert(h: &Host, data: &[u8], seal: bool) -> Result<Vec<u8>> {
-    if data.is_empty() || data.len() > 65536 {
-        return Err(ERROR);
-    }
     let t = &h.target;
     // Bind the protected blob to this profile and verified endpoint.
     let binding = format!(
@@ -34,6 +41,13 @@ fn convert(h: &Host, data: &[u8], seal: bool) -> Result<Vec<u8>> {
         t.pin,
         t.user
     );
+    convert_bound(&binding, data, seal)
+}
+
+fn convert_bound(binding: &str, data: &[u8], seal: bool) -> Result<Vec<u8>> {
+    if data.is_empty() || data.len() > 65536 {
+        return Err(ERROR);
+    }
     let blob = |v: &[u8]| Blob {
         cbData: v.len() as u32,
         pbData: v.as_ptr().cast_mut(),

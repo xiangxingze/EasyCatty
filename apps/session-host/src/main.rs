@@ -2,6 +2,7 @@
 //! The host owns every session, not the GPUI window.
 mod files;
 mod local;
+mod metrics;
 mod ssh;
 mod terminal;
 mod transfer;

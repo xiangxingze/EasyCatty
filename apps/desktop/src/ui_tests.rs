@@ -770,3 +770,56 @@ fn split_pane_and_remote_editor_flow_work_cleanly(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui::test]
+fn stage_d_monitor_updates_and_ai_inserts_without_newline(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let tabs = vec![protocol::Tab {
+        id: 1,
+        online: true,
+        local: true,
+        log_file: None,
+        connection: None,
+    }];
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(Update::Layout(tabs, Some(1)), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            ui.apply(
+                Update::Metrics(
+                    1,
+                    Ok(protocol::metrics::Sample {
+                        hostname: "lab-box".into(),
+                        kernel: "Linux 6.8".into(),
+                        uptime_secs: 3660,
+                        cores: 4,
+                        load: [0.5, 0.4, 0.3],
+                        cpu_pct: 42.5,
+                        mem_total: 8 * 1024 * 1024 * 1024,
+                        mem_used: 4 * 1024 * 1024 * 1024,
+                        swap_total: 0,
+                        swap_used: 0,
+                        disks: vec![],
+                        net: vec![],
+                        rx_bps: 1024,
+                        tx_bps: 512,
+                    }),
+                ),
+                w,
+                cx,
+            );
+            assert_eq!(ui.monitor.cpu_history.len(), 1);
+            assert_eq!(ui.monitor.mem_history.len(), 1);
+            assert_eq!(
+                ui.monitor.sample.as_ref().map(|s| s.hostname.as_str()),
+                Some("lab-box")
+            );
+            ui.insert_ai_command("ss -tulpn | grep 8080\r\n".into(), w, cx);
+            let Request::Key(1, protocol::Input::Text(sent)) = rx.try_recv().unwrap() else {
+                panic!("expected single Key::Text without newline");
+            };
+            assert_eq!(sent, "ss -tulpn | grep 8080");
+            assert!(!sent.contains('\r') && !sent.contains('\n'));
+        });
+    });
+}

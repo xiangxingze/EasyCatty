@@ -30,6 +30,7 @@ pub struct Workspace {
     next: SessionId,
     transfers: crate::transfer::Queue,
     tunnels: crate::tunnels::Manager,
+    metrics: Arc<std::sync::Mutex<crate::metrics::State>>,
 }
 
 impl Workspace {
@@ -128,6 +129,7 @@ impl Workspace {
 
     fn close(&mut self, id: SessionId) {
         self.tunnels.stop_for_session(id);
+        self.metrics.lock().unwrap().remove(id);
         if self.watched == Some(id) {
             self.watched = None;
         }
@@ -365,6 +367,45 @@ impl Workspace {
                             };
                             protocol::send(&mut writer, &Update::FileSaved(id, ticket, Err(e)))
                                 .await?;
+                        }
+                    }
+                    Request::PollMetrics(id) => {
+                        let target = self
+                            .sessions
+                            .iter()
+                            .find(|s| s.tab.id == id && s.tab.online)
+                            .map(|s| (s.tab.local, s.transport.clone()));
+                        match target {
+                            Some((true, _)) if folders.len() < 8 => {
+                                let state = self.metrics.clone();
+                                folders.spawn(async move {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        crate::metrics::collect_local(id, state)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| Err("本机监控采集失败。".into()));
+                                    Update::Metrics(id, res)
+                                });
+                            }
+                            Some((false, Some(link))) if folders.len() < 8 => {
+                                let state = self.metrics.clone();
+                                folders.spawn(async move {
+                                    Update::Metrics(
+                                        id,
+                                        crate::metrics::collect_ssh(id, link, state).await,
+                                    )
+                                });
+                            }
+                            _ => {
+                                protocol::send(
+                                    &mut writer,
+                                    &Update::Metrics(
+                                        id,
+                                        Err("当前会话不支持主机监控或已离线。".into()),
+                                    ),
+                                )
+                                .await?;
+                            }
                         }
                     }
                     Request::Transfer(id, plan, overwrite) => {

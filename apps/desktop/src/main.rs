@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 
+mod ai;
 mod clipboard;
 mod editor;
 mod files;
 mod hosts;
 mod icons;
 pub(crate) mod library;
+mod monitor;
 mod snippets;
 mod ssh_config;
 mod tabs;
@@ -114,6 +116,10 @@ pub(crate) struct EasyCatty {
     split_sizes: HashMap<SessionId, protocol::Size>,
     keyword_highlight: bool,
     editor: Option<editor::RemoteEditor>,
+    monitor: monitor::MonitorState,
+    monitor_visible: bool,
+    ai: ai::AiState,
+    ai_visible: bool,
 }
 
 impl EasyCatty {
@@ -219,6 +225,10 @@ impl EasyCatty {
             split_sizes: HashMap::new(),
             keyword_highlight: true,
             editor: None,
+            monitor: monitor::MonitorState::default(),
+            monitor_visible: false,
+            ai: ai::AiState::new(window, cx),
+            ai_visible: false,
         }
     }
 
@@ -244,6 +254,9 @@ impl EasyCatty {
         self.split_frames.clear();
         self.split_sizes.clear();
         self.editor = None;
+        self.monitor_visible = false;
+        self.monitor.reset(None);
+        self.ai_visible = false;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -266,6 +279,7 @@ impl EasyCatty {
                     self.files = None;
                     self.proposed = None;
                     self.editor = None;
+                    self.monitor.reset(active);
                 }
                 self.queue_visible = false;
                 self.tunnels_visible = false;
@@ -341,6 +355,10 @@ impl EasyCatty {
             }
             Update::FileSaved(id, ticket, result) => {
                 self.file_saved_result(id, ticket, result, cx);
+                return;
+            }
+            Update::Metrics(id, result) => {
+                self.metrics_result(id, result, cx);
                 return;
             }
             Update::Disconnected(id) => {

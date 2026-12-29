@@ -569,7 +569,15 @@ impl EasyCatty {
         } else {
             0.
         };
-        let drawer_w = if self.snippets_visible { 292. } else { 0. };
+        let drawer_w = if self.snippets_visible {
+            292.
+        } else if self.monitor_visible {
+            monitor::WIDTH
+        } else if self.ai_visible {
+            ai::WIDTH
+        } else {
+            0.
+        };
         let body_w = (f32::from(viewport.width) - sftp_w - drawer_w).max(200.);
         let body_h = (f32::from(viewport.height) - BAR - HEADER - tabs::HEIGHT).max(120.);
         if let Some(split) = self.split {
@@ -824,9 +832,47 @@ impl EasyCatty {
                         };
                         bar.child(btn.on_click(cx.listener(|ui, _, w, cx| {
                             ui.snippets_visible = !ui.snippets_visible;
+                            if ui.snippets_visible {
+                                ui.monitor_visible = false;
+                                ui.monitor.generation += 1;
+                                ui.ai_visible = false;
+                            }
+                            ui.last_size = None;
+                            ui.split_sizes.clear();
                             ui.focus.focus(w);
                             cx.notify();
                         })))
+                    })
+                    .when(online && !frame.demo, |bar| {
+                        let btn =
+                            Button::new("toggle-monitor")
+                                .xsmall()
+                                .label(if self.monitor_visible {
+                                    "收起监控"
+                                } else {
+                                    "监控"
+                                });
+                        let btn = if self.monitor_visible {
+                            btn.primary()
+                        } else {
+                            btn.ghost()
+                        };
+                        bar.child(
+                            btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_monitor(w, cx))),
+                        )
+                    })
+                    .when(online && !frame.demo, |bar| {
+                        let btn = Button::new("toggle-ai").xsmall().label(if self.ai_visible {
+                            "收起 AI"
+                        } else {
+                            "AI 副驾"
+                        });
+                        let btn = if self.ai_visible {
+                            btn.primary()
+                        } else {
+                            btn.ghost()
+                        };
+                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_ai(w, cx))))
                     })
                     .when(online && !frame.demo && !is_local, |bar| {
                         let count = self
@@ -912,6 +958,10 @@ impl EasyCatty {
                     .when(self.snippets_visible, |row| {
                         row.child(self.snippet_drawer(cx))
                     })
+                    .when(self.monitor_visible, |row| {
+                        row.child(self.monitor_drawer(cx))
+                    })
+                    .when(self.ai_visible, |row| row.child(self.ai_drawer(cx)))
                     .when(self.files.is_some(), |row| row.child(self.file_panel(cx))),
             )
             .child(self.history_bar(frame, cx))
