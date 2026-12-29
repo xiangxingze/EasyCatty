@@ -1,33 +1,41 @@
 use gpui::{App, Div, FontWeight, Hsla, ParentElement, Styled, div, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
 
-pub const CANVAS: u32 = 0x090c10;
-pub const CHROME: u32 = 0x0d1117;
-pub const SIDEBAR: u32 = 0x0b0f15;
-pub const SURFACE: u32 = 0x11161f;
-pub const ELEVATED: u32 = 0x18202c;
-pub const SELECTED: u32 = 0x132629;
-pub const BORDER: u32 = 0x263142;
-pub const BORDER_SUBTLE: u32 = 0x1a222f;
+pub const CANVAS: u32 = 0x1c1f26;
+pub const CHROME: u32 = 0x252932;
+pub const SIDEBAR: u32 = 0x232730;
+pub const SURFACE: u32 = 0x282c36;
+pub const INPUT_BG: u32 = 0x181b22;
+pub const ELEVATED: u32 = 0x323745;
+pub const SELECTED: u32 = 0x2b3c58;
+pub const BORDER: u32 = 0x414859;
+pub const BORDER_SUBTLE: u32 = 0x343a48;
 
-pub const TEXT: u32 = 0xf0f4f8;
-pub const TEXT_MUTED: u32 = 0x8c9bad;
-pub const TEXT_DIM: u32 = 0x5d6c7e;
+pub const TEXT: u32 = 0xf5f7fa;
+pub const TEXT_MUTED: u32 = 0xb4bccb;
+pub const TEXT_DIM: u32 = 0x858fa3;
 
-pub const ACCENT: u32 = 0x10b981;
-pub const ACCENT_TEXT: u32 = 0x34d399;
-pub const ACCENT_BG: u32 = 0x10b9811c;
-pub const ACCENT_BORDER: u32 = 0x10b98152;
+pub const ACCENT: u32 = 0x3b82f6;
+pub const ACCENT_HOVER: u32 = 0x60a5fa;
+pub const ACCENT_ACTIVE: u32 = 0x2563eb;
+pub const ACCENT_TEXT: u32 = 0x74b3ff;
+pub const ACCENT_BG: u32 = 0x3b82f62b;
+pub const ACCENT_BORDER: u32 = 0x60a5fa66;
 
-pub const INFO: u32 = 0x60a5fa;
-pub const INFO_BG: u32 = 0x3b82f61c;
+pub const SUCCESS: u32 = 0x22c55e;
+pub const SUCCESS_TEXT: u32 = 0x5eead4;
+pub const SUCCESS_BG: u32 = 0x10b9812b;
+pub const SUCCESS_BORDER: u32 = 0x34d3995c;
 
-pub const WARN: u32 = 0xf59e0b;
-pub const WARN_BG: u32 = 0xf59e0b1c;
+pub const INFO: u32 = 0x38bdf8;
+pub const INFO_BG: u32 = 0x38bdf826;
+
+pub const WARN: u32 = 0xfbbf24;
+pub const WARN_BG: u32 = 0xf59e0b26;
 
 pub const DANGER: u32 = 0xf87171;
-pub const DANGER_BG: u32 = 0xef44441a;
-pub const DANGER_BORDER: u32 = 0xef44444d;
+pub const DANGER_BG: u32 = 0xef444426;
+pub const DANGER_BORDER: u32 = 0xf871715c;
 
 pub const SELECTION: u32 = 0x38bdf855;
 pub const SEARCH_HIT: u32 = 0xf59e0b66;
@@ -44,14 +52,14 @@ pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let theme = Theme::global_mut(cx);
     theme.font_family = "Microsoft YaHei UI".into();
-    theme.font_size = px(14.);
+    theme.font_size = px(13.5);
     theme.mono_font_family = "Consolas".into();
     theme.mono_font_size = px(13.);
-    theme.radius = px(6.);
+    theme.radius = px(7.);
     theme.radius_lg = px(10.);
 
     let c = &mut theme.colors;
-    c.background = hsla(CANVAS);
+    c.background = hsla(INPUT_BG);
     c.foreground = hsla(TEXT);
     c.border = hsla(BORDER);
     c.input = hsla(BORDER);
@@ -61,22 +69,22 @@ pub fn apply(cx: &mut App) {
     c.accent = hsla(ELEVATED);
     c.accent_foreground = hsla(TEXT);
     c.primary = hsla(ACCENT);
-    c.primary_hover = hsla(ACCENT_TEXT);
-    c.primary_active = hsla(0x059669);
-    c.primary_foreground = hsla(0x04130e);
+    c.primary_hover = hsla(ACCENT_HOVER);
+    c.primary_active = hsla(ACCENT_ACTIVE);
+    c.primary_foreground = hsla(0xffffff);
     c.secondary = hsla(ELEVATED);
-    c.secondary_hover = hsla(0x202a3a);
-    c.secondary_active = hsla(0x283447);
+    c.secondary_hover = hsla(0x3c4252);
+    c.secondary_active = hsla(0x464d60);
     c.secondary_foreground = hsla(TEXT);
     c.danger = hsla(0xdc4c4c);
     c.danger_hover = hsla(0xef5b5b);
     c.danger_active = hsla(0xc23b3b);
     c.danger_foreground = hsla(0xfff5f5);
     c.caret = hsla(ACCENT_TEXT);
-    c.selection = hsla_a(0x10b98140);
-    c.scrollbar = hsla_a(0x090c1000);
-    c.scrollbar_thumb = hsla_a(0x4b5b7066);
-    c.scrollbar_thumb_hover = hsla_a(0x697d9699);
+    c.selection = hsla_a(0x3b82f644);
+    c.scrollbar = hsla_a(0x1c1f2600);
+    c.scrollbar_thumb = hsla_a(0x6b768c66);
+    c.scrollbar_thumb_hover = hsla_a(0x8e9bb599);
 }
 
 pub fn dot(color: u32) -> Div {
@@ -102,11 +110,11 @@ pub fn pill(label: impl Into<gpui::SharedString>, fg: u32, bg: u32) -> Div {
 
 pub fn chip(label: impl Into<gpui::SharedString>, fg: u32) -> Div {
     div()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded_sm()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_md()
         .text_xs()
-        .bg(rgb(CANVAS))
+        .bg(rgb(ELEVATED))
         .border_1()
         .border_color(rgb(BORDER_SUBTLE))
         .text_color(rgb(fg))
@@ -124,10 +132,6 @@ pub fn alert(message: &'static str) -> Div {
         .text_sm()
         .text_color(rgb(DANGER))
         .child(message)
-}
-
-pub fn divider() -> Div {
-    div().h(px(1.)).w_full().bg(rgb(BORDER_SUBTLE))
 }
 
 pub fn section_label(label: &'static str) -> Div {
@@ -148,6 +152,33 @@ pub fn monogram(name: &str) -> String {
         }
         _ => first.to_uppercase().collect(),
     }
+}
+
+/// Deterministic vivid badge palette (fg, bg_rgba, border_rgba) for host cards.
+pub fn badge_tone(seed: &str) -> (u32, u32, u32) {
+    const TONES: [(u32, u32, u32); 5] = [
+        (0xffffff, 0x2563ebff, 0x60a5fa80), // blue
+        (0xffffff, 0x059669ff, 0x34d39980), // emerald
+        (0xffffff, 0xea580cff, 0xfb923c80), // orange
+        (0xffffff, 0x7c3aedff, 0xa78bfa80), // violet
+        (0xffffff, 0x0284c7ff, 0x38bdf880), // sky
+    ];
+    let hash = seed.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
+    TONES[hash % TONES.len()]
+}
+
+pub fn section_card() -> Div {
+    div()
+        .p_3()
+        .rounded_xl()
+        .bg(rgb(CANVAS))
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .flex()
+        .flex_col()
+        .gap_3()
 }
 
 pub fn card_chrome(width: f32) -> Div {

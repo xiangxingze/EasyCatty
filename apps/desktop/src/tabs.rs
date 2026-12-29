@@ -1,6 +1,6 @@
 use super::*;
 
-pub const HEIGHT: f32 = 40.;
+pub const HEIGHT: f32 = 44.;
 
 #[derive(Clone, Copy)]
 pub enum Close {
@@ -20,7 +20,7 @@ impl EasyCatty {
     }
 
     fn capacity(w: &Window) -> usize {
-        ((f32::from(w.viewport_size().width) - 420.) / 168.).max(1.) as usize
+        ((f32::from(w.viewport_size().width) - 460.) / 168.).max(1.) as usize
     }
 
     pub fn reveal_active(&mut self, w: &Window) {
@@ -62,12 +62,13 @@ impl EasyCatty {
     pub fn tab_bar(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let cap = Self::capacity(w);
         let start = self.tab_offset.min(self.tabs.len().saturating_sub(cap));
+        let in_terminal = matches!(self.page, Page::Terminal(_));
+        let on_hub = !in_terminal;
         let mut bar = div()
             .flex()
             .items_center()
             .flex_shrink_0()
             .gap_1()
-            .pl_3()
             .h(px(HEIGHT))
             .bg(rgb(theme::CHROME))
             .border_b_1()
@@ -75,24 +76,28 @@ impl EasyCatty {
             .text_color(rgb(theme::TEXT))
             .child(
                 div()
+                    .w(px(if in_terminal { 142. } else { 224. }))
+                    .h_full()
+                    .flex_shrink_0()
+                    .px_4()
+                    .border_r_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .pr_3()
+                    .gap(px(10.))
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
-                            .px(px(6.))
-                            .py(px(1.))
+                            .w(px(24.))
+                            .h(px(24.))
                             .rounded_md()
                             .bg(rgba(theme::ACCENT_BG))
                             .border_1()
                             .border_color(rgba(theme::ACCENT_BORDER))
-                            .font_family("Consolas")
-                            .font_weight(FontWeight::BOLD)
-                            .text_xs()
-                            .text_color(rgb(theme::ACCENT_TEXT))
-                            .child(">_"),
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon("terminal", 14., theme::ACCENT_TEXT)),
                     )
                     .child(
                         div()
@@ -101,6 +106,68 @@ impl EasyCatty {
                             .text_color(rgb(theme::TEXT))
                             .child("EasyCatty"),
                     ),
+            )
+            .child(
+                div()
+                    .id("hub-tab")
+                    .ml_2()
+                    .h(px(30.))
+                    .px_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if on_hub {
+                        rgb(theme::BORDER)
+                    } else {
+                        rgb(theme::CHROME)
+                    })
+                    .bg(rgb(if on_hub {
+                        theme::SURFACE
+                    } else {
+                        theme::CHROME
+                    }))
+                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icons::icon(
+                        "home",
+                        13.,
+                        if on_hub {
+                            theme::ACCENT_TEXT
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if on_hub {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if on_hub {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            }))
+                            .child("工作台"),
+                    )
+                    .on_click(cx.listener(|ui, _, _, cx| {
+                        if !ui.composition.is_empty() {
+                            return;
+                        }
+                        if matches!(ui.page, Page::Terminal(_)) {
+                            ui.drawer = None;
+                            ui.submit(Request::New, "正在返回工作台…", cx);
+                        } else {
+                            ui.queue_visible = false;
+                            ui.page = Page::Form;
+                            ui.error = None;
+                            cx.notify();
+                        }
+                    })),
             );
         if start > 0 {
             bar = bar.child(
@@ -153,7 +220,7 @@ impl EasyCatty {
                             .items_center()
                             .gap_2()
                             .child(theme::dot(if tab.online {
-                                theme::ACCENT
+                                theme::SUCCESS
                             } else {
                                 theme::DANGER
                             }))
@@ -182,13 +249,15 @@ impl EasyCatty {
                     .child(
                         div()
                             .id(("close", id as usize))
-                            .px_1()
+                            .w(px(18.))
+                            .h(px(18.))
                             .rounded_sm()
                             .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_DIM))
-                            .hover(|s| s.bg(rgba(theme::DANGER_BG)).text_color(rgb(theme::DANGER)))
-                            .child("×")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(rgba(theme::DANGER_BG)))
+                            .child(icons::icon("win-close", 11., theme::TEXT_DIM))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 ui.closing = Some(Close::Tab(id));
                                 cx.notify();
@@ -208,22 +277,33 @@ impl EasyCatty {
                     })),
             );
         }
-        if !self.tabs.is_empty() {
-            bar = bar.child(
-                Button::new("new-tab")
-                    .debug_selector(|| "new-tab".into())
-                    .xsmall()
-                    .ghost()
-                    .label("＋ 新建")
-                    .on_click(cx.listener(|ui, _, w, cx| {
-                        if !ui.composition.is_empty() {
-                            return;
-                        }
+        bar = bar.child(
+            div()
+                .id("new-tab")
+                .debug_selector(|| "new-tab".into())
+                .w(px(28.))
+                .h(px(28.))
+                .ml_1()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                .child(icons::icon("plus", 14., theme::TEXT_MUTED))
+                .on_click(cx.listener(|ui, _, w, cx| {
+                    if !ui.composition.is_empty() {
+                        return;
+                    }
+                    if matches!(ui.page, Page::Terminal(_)) {
                         ui.select_host(0, w, cx);
-                        ui.submit(Request::New, "正在打开主机库…", cx);
-                    })),
-            );
-        }
+                        ui.drawer = Some(Drawer::QuickConnect);
+                        ui.submit(Request::New, "正在打开快速连接…", cx);
+                    } else {
+                        ui.open_quick_connect(w, cx);
+                    }
+                })),
+        );
         let maximized = w.is_maximized();
         bar.child(
             div()
@@ -254,39 +334,30 @@ impl EasyCatty {
                 .child(
                     div()
                         .id("win-min")
-                        .w(px(44.))
+                        .w(px(46.))
                         .h_full()
                         .flex()
                         .items_center()
                         .justify_center()
                         .window_control_area(WindowControlArea::Min)
                         .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                        .child(div().w(px(10.)).h(px(1.)).bg(rgb(theme::TEXT_MUTED))),
+                        .child(icons::icon("win-min", 13., theme::TEXT_MUTED)),
                 )
                 .child(
                     div()
                         .id("win-max")
-                        .w(px(44.))
+                        .w(px(46.))
                         .h_full()
                         .flex()
                         .items_center()
                         .justify_center()
                         .window_control_area(WindowControlArea::Max)
                         .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                        .child(if maximized {
-                            div()
-                                .w(px(9.))
-                                .h(px(9.))
-                                .border_1()
-                                .border_color(rgb(theme::TEXT_MUTED))
-                                .rounded(px(1.))
-                        } else {
-                            div()
-                                .w(px(10.))
-                                .h(px(10.))
-                                .border_1()
-                                .border_color(rgb(theme::TEXT_MUTED))
-                        }),
+                        .child(icons::icon(
+                            if maximized { "win-restore" } else { "win-max" },
+                            13.,
+                            theme::TEXT_MUTED,
+                        )),
                 )
                 .child(
                     div()
@@ -296,11 +367,9 @@ impl EasyCatty {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_sm()
-                        .text_color(rgb(theme::TEXT_MUTED))
                         .window_control_area(WindowControlArea::Close)
-                        .hover(|s| s.bg(rgb(0xdc2626)).text_color(rgb(0xffffff)))
-                        .child("×"),
+                        .hover(|s| s.bg(rgb(0xdc2626)))
+                        .child(icons::icon("win-close", 13., theme::TEXT_MUTED)),
                 ),
         )
     }

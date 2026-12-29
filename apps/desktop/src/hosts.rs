@@ -15,6 +15,8 @@ pub(super) struct Book {
     pub tags: Entity<InputState>,
     search: Entity<InputState>,
     filter: Filter,
+    pub group_filter: Option<String>,
+    compact: bool,
     scroll: UniformListScrollHandle,
     favorite: bool,
     deleting: bool,
@@ -53,6 +55,8 @@ impl Book {
             tags: cx.new(|cx| InputState::new(window, cx).placeholder("空格分隔")),
             search,
             filter: Filter::All,
+            group_filter: None,
+            compact: false,
             scroll: UniformListScrollHandle::new(),
             favorite: false,
             deleting: false,
@@ -113,6 +117,23 @@ impl Book {
 
     pub fn identity_count(&self) -> usize {
         self.identities.len()
+    }
+
+    pub fn groups(&self) -> Vec<(String, usize)> {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        let mut ungrouped = 0usize;
+        for h in &self.rows {
+            if h.group.is_empty() {
+                ungrouped += 1;
+            } else {
+                *counts.entry(h.group.clone()).or_default() += 1;
+            }
+        }
+        let mut list: Vec<_> = counts.into_iter().collect();
+        if !list.is_empty() && ungrouped > 0 {
+            list.push((String::new(), ungrouped));
+        }
+        list
     }
 }
 
@@ -290,6 +311,7 @@ impl EasyCatty {
                                 ui.error = Some(e);
                             } else {
                                 ui.select_host(0, w, cx);
+                                ui.drawer = None;
                             }
                             cx.notify();
                         })),
@@ -307,6 +329,7 @@ impl EasyCatty {
         actions = actions
             .child(
                 Button::new("save")
+                    .flex_1()
                     .small()
                     .label(if self.book.selected == 0 {
                         "保存主机"
@@ -321,7 +344,6 @@ impl EasyCatty {
             .child(
                 Button::new("star")
                     .small()
-                    .ghost()
                     .label(if self.book.favorite {
                         "★ 已收藏"
                     } else {
@@ -349,53 +371,169 @@ impl EasyCatty {
 
     pub fn nav_rail(&self, cx: &mut Context<Self>) -> Div {
         let book = &self.book;
-        let on_hosts = matches!(self.page, Page::Form);
-        let nav_row =
-            |id: &'static str, label: &'static str, badge: Option<String>, active: bool| {
-                div()
-                    .id(id)
-                    .px_3()
-                    .py(px(7.))
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .border_1()
-                    .border_color(if active {
-                        rgba(theme::ACCENT_BORDER)
+        let on_hosts = matches!(self.page, Page::Form) && !self.queue_visible;
+        let groups = book.groups();
+        let nav_row = |id: &'static str,
+                       icon_name: &'static str,
+                       label: &'static str,
+                       badge: Option<String>,
+                       active: bool| {
+            div()
+                .id(id)
+                .h(px(36.))
+                .px(px(10.))
+                .rounded_lg()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .bg(rgb(if active {
+                    theme::SELECTED
+                } else {
+                    theme::SIDEBAR
+                }))
+                .hover(|s| {
+                    if active {
+                        s.bg(rgb(theme::SELECTED))
                     } else {
-                        rgb(theme::SIDEBAR).into()
-                    })
-                    .bg(rgb(if active {
-                        theme::SELECTED
-                    } else {
-                        theme::SIDEBAR
-                    }))
-                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if active {
-                                theme::TEXT
+                        s.bg(rgb(theme::ELEVATED))
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(if active {
+                            rgb(theme::ACCENT)
+                        } else {
+                            rgb(theme::SIDEBAR)
+                        }))
+                        .child(icons::icon(
+                            icon_name,
+                            15.,
+                            if active {
+                                theme::ACCENT_TEXT
                             } else {
                                 theme::TEXT_MUTED
-                            }))
-                            .child(label),
-                    )
-                    .when_some(badge, |row, count| {
-                        row.child(
+                            },
+                        ))
+                        .child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded_full()
-                                .bg(rgb(theme::ELEVATED))
+                                .text_sm()
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if active {
+                                    theme::TEXT
+                                } else {
+                                    theme::TEXT_MUTED
+                                }))
+                                .child(label),
+                        ),
+                )
+                .when_some(badge, |row, count| {
+                    row.child(
+                        div()
+                            .px(px(7.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(if active {
+                                rgba(theme::ACCENT_BG)
+                            } else {
+                                rgb(theme::ELEVATED).into()
+                            })
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(if active {
+                                theme::ACCENT_TEXT
+                            } else {
+                                theme::TEXT_DIM
+                            }))
+                            .child(count),
+                    )
+                })
+        };
+        let active_jobs = self.jobs.iter().filter(|t| t.state.active()).count();
+        let mut middle = div()
+            .id("nav-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_5();
+        if !groups.is_empty() {
+            let mut group_list = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().px_3().pb_1().child(theme::section_label("主机分组")));
+            for (idx, (group, count)) in groups.into_iter().enumerate() {
+                let active = on_hosts && book.group_filter.as_deref() == Some(group.as_str());
+                let title = if group.is_empty() {
+                    "未分组".to_owned()
+                } else {
+                    group.clone()
+                };
+                group_list = group_list.child(
+                    div()
+                        .id(("nav-group", idx))
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(rgb(if active {
+                            theme::SELECTED
+                        } else {
+                            theme::SIDEBAR
+                        }))
+                        .hover(|s| {
+                            if active {
+                                s.bg(rgb(theme::SELECTED))
+                            } else {
+                                s.bg(rgb(theme::ELEVATED))
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icons::icon(
+                                    "folder",
+                                    13.,
+                                    if active {
+                                        theme::ACCENT_TEXT
+                                    } else {
+                                        theme::TEXT_DIM
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(if active {
+                                            theme::TEXT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        }))
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            div()
                                 .font_family("Consolas")
                                 .text_xs()
                                 .text_color(rgb(if active {
@@ -403,98 +541,112 @@ impl EasyCatty {
                                 } else {
                                     theme::TEXT_DIM
                                 }))
-                                .child(count),
+                                .child(count.to_string()),
                         )
-                    })
-            };
-        let active_jobs = self.jobs.iter().filter(|t| t.state.active()).count();
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.queue_visible = false;
+                            ui.page = Page::Form;
+                            ui.error = None;
+                            ui.book.filter = Filter::All;
+                            ui.book.group_filter = Some(group.clone());
+                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            cx.notify();
+                        })),
+                );
+            }
+            middle = middle.child(group_list);
+        }
+        if !self.tabs.is_empty() {
+            let mut sessions = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().px_3().pb_1().child(theme::section_label("活跃会话")));
+            for tab in &self.tabs {
+                let id = tab.id;
+                let title = tab
+                    .connection
+                    .as_ref()
+                    .map_or("离线演示", |c| c.target.host.as_str())
+                    .to_owned();
+                sessions = sessions.child(
+                    div()
+                        .id(("nav-tab", id as usize))
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(theme::dot(if tab.online {
+                            theme::SUCCESS
+                        } else {
+                            theme::DANGER
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(if tab.online {
+                                    theme::TEXT_MUTED
+                                } else {
+                                    theme::DANGER
+                                }))
+                                .child(format!("{id} · {title}")),
+                        )
+                        .on_click(cx.listener(move |ui, _, _, cx| ui.switch(id, cx))),
+                );
+            }
+            middle = middle.child(sessions);
+        }
         div()
-            .w(px(208.))
+            .w(px(224.))
             .h_full()
             .flex_shrink_0()
             .p_3()
+            .pt_4()
             .bg(rgb(theme::SIDEBAR))
             .border_r_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_5()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
-                        div()
-                            .px_3()
-                            .pb_1()
-                            .child(theme::section_label("主机工作台")),
-                    )
-                    .child(
                         nav_row(
-                            "nav-all",
-                            "全部主机",
+                            "nav-hosts",
+                            "server",
+                            "主机",
                             Some(book.host_count().to_string()),
-                            on_hosts && book.filter == Filter::All,
+                            on_hosts && book.group_filter.is_none(),
                         )
                         .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.queue_visible = false;
                             ui.page = Page::Form;
                             ui.error = None;
-                            ui.book.filter = Filter::All;
+                            ui.book.group_filter = None;
                             ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
                             cx.notify();
                         })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-fav",
-                            "星标收藏",
-                            Some(book.favorite_count().to_string()),
-                            on_hosts && book.filter == Filter::Favorites,
-                        )
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.page = Page::Form;
-                            ui.error = None;
-                            ui.book.filter = Filter::Favorites;
-                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        nav_row(
-                            "nav-recent",
-                            "最近连接",
-                            None,
-                            on_hosts && book.filter == Filter::Recent,
-                        )
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.page = Page::Form;
-                            ui.error = None;
-                            ui.book.filter = Filter::Recent;
-                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_3()
-                            .pb_1()
-                            .child(theme::section_label("凭据与管理")),
                     )
                     .child(
                         nav_row(
                             "nav-identities",
+                            "key",
                             "身份与密钥",
                             Some(book.identity_count().to_string()),
-                            matches!(self.page, Page::Identities),
+                            matches!(self.page, Page::Identities) && !self.queue_visible,
                         )
                         .on_click(cx.listener(|ui, _, w, cx| {
+                            ui.queue_visible = false;
                             ui.error = ui.book.refresh().err();
                             if ui.error.is_none() {
                                 let user = ui.user.read(cx).value();
@@ -510,7 +662,8 @@ impl EasyCatty {
                     .child(
                         nav_row(
                             "nav-transfers",
-                            "传输队列",
+                            "transfer",
+                            "传输中心",
                             (active_jobs > 0).then(|| active_jobs.to_string()),
                             self.queue_visible,
                         )
@@ -523,19 +676,21 @@ impl EasyCatty {
                     .child(
                         nav_row(
                             "nav-maintenance",
+                            "shield",
                             "备份与诊断",
                             None,
-                            matches!(self.page, Page::Maintenance),
+                            matches!(self.page, Page::Maintenance) && !self.queue_visible,
                         )
                         .debug_selector(|| "maintenance".into())
                         .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.queue_visible = false;
                             ui.error = None;
                             ui.page = Page::Maintenance;
                             cx.notify();
                         })),
                     ),
             )
-            .child(div().flex_1())
+            .child(middle)
             .child(
                 div()
                     .pt_3()
@@ -551,7 +706,7 @@ impl EasyCatty {
                             .items_center()
                             .gap_2()
                             .child(theme::dot(if book.db.is_ok() {
-                                theme::ACCENT
+                                theme::SUCCESS
                             } else {
                                 theme::DANGER
                             }))
@@ -573,62 +728,294 @@ impl EasyCatty {
             )
     }
 
-    pub fn host_hub(&self, cx: &mut Context<Self>) -> Div {
+    pub fn host_hub(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let book = &self.book;
         let query = book.search.read(cx).value().trim().to_lowercase();
+        let group_filter = book.group_filter.as_deref();
         let mut indexes: Vec<_> = (0..book.rows.len())
-            .filter(|&i| book.rows[i].matches(&query, book.filter))
+            .filter(|&i| {
+                let h = &book.rows[i];
+                group_filter.is_none_or(|g| h.group == g) && h.matches(&query, book.filter)
+            })
             .collect();
         if book.filter == Filter::Recent {
             indexes.sort_by_key(|&i| std::cmp::Reverse(book.rows[i].recent));
         }
-        let heading = match book.filter {
-            Filter::All => "全部主机",
-            Filter::Favorites => "星标收藏",
-            Filter::Recent => "最近连接",
+        let heading = match group_filter {
+            Some("") => "未分组主机".to_owned(),
+            Some(g) => g.to_owned(),
+            None => "主机".to_owned(),
         };
-        let toolbar = div()
-            .h(px(54.))
+        let fav_count = book.favorite_count();
+        let segment = |id: &'static str, label: String, active: bool| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px_3()
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_MUTED
+                }))
+                .bg(rgb(if active {
+                    theme::ELEVATED
+                } else {
+                    theme::SURFACE
+                }))
+                .hover(|s| {
+                    if active {
+                        s.bg(rgb(theme::ELEVATED))
+                    } else {
+                        s.text_color(rgb(theme::TEXT))
+                    }
+                })
+                .child(label)
+        };
+        let view_btn = |id: &'static str, icon_name: &'static str, active: bool| {
+            div()
+                .id(id)
+                .w(px(28.))
+                .h(px(28.))
+                .rounded_md()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(if active {
+                    theme::ELEVATED
+                } else {
+                    theme::SURFACE
+                }))
+                .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                .child(icons::icon(
+                    icon_name,
+                    14.,
+                    if active { theme::TEXT } else { theme::TEXT_DIM },
+                ))
+        };
+        let header = div()
             .flex_shrink_0()
-            .px_5()
-            .bg(rgb(theme::CHROME))
+            .px_6()
+            .py_4()
+            .bg(rgb(theme::CANVAS))
             .border_b_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
             .flex()
-            .items_center()
+            .flex_col()
             .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
+                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme::TEXT))
-                            .child(heading),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::TEXT))
+                                    .truncate()
+                                    .child(heading),
+                            )
+                            .child(theme::pill(
+                                format!("{} 台", indexes.len()),
+                                theme::TEXT_MUTED,
+                                theme::ACCENT_BG,
+                            ))
+                            .when(group_filter.is_some(), |row| {
+                                row.child(
+                                    Button::new("clear-group")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("查看全部")
+                                        .on_click(cx.listener(|ui, _, _, cx| {
+                                            ui.book.group_filter = None;
+                                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    .child(theme::pill(
-                        format!("{}", indexes.len()),
-                        theme::TEXT_MUTED,
-                        theme::INFO_BG,
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("quick-connect")
+                                    .h(px(32.))
+                                    .px_3()
+                                    .rounded_lg()
+                                    .bg(rgb(theme::SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icons::icon("bolt", 13., theme::ACCENT_TEXT))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child("快速连接"),
+                                    )
+                                    .on_click(
+                                        cx.listener(|ui, _, w, cx| ui.open_quick_connect(w, cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("new")
+                                    .h(px(32.))
+                                    .px_3()
+                                    .rounded_lg()
+                                    .bg(rgb(theme::ACCENT))
+                                    .hover(|s| s.bg(rgb(theme::ACCENT_HOVER)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(icons::icon("plus", 13., 0xffffff))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xffffff))
+                                            .child("新建主机"),
+                                    )
+                                    .on_click(cx.listener(|ui, _, w, cx| ui.open_new_host(w, cx))),
+                            ),
+                    ),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .debug_selector(|| "host-search".into())
-                    .child(Input::new(&book.search).small()),
-            )
-            .child(
-                Button::new("new")
-                    .small()
-                    .primary()
-                    .label("＋ 新建主机")
-                    .on_click(cx.listener(|ui, _, w, cx| ui.select_host(0, w, cx))),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .p(px(3.))
+                            .rounded_lg()
+                            .bg(rgb(theme::SURFACE))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .flex_shrink_0()
+                            .child(
+                                segment("seg-all", "全部".into(), book.filter == Filter::All)
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.book.filter = Filter::All;
+                                        ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                segment(
+                                    "seg-fav",
+                                    if fav_count > 0 {
+                                        format!("收藏 {fav_count}")
+                                    } else {
+                                        "收藏".into()
+                                    },
+                                    book.filter == Filter::Favorites,
+                                )
+                                .on_click(cx.listener(
+                                    |ui, _, _, cx| {
+                                        ui.book.filter = Filter::Favorites;
+                                        ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                segment("seg-recent", "最近".into(), book.filter == Filter::Recent)
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.book.filter = Filter::Recent;
+                                        ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(120.))
+                                    .max_w(px(320.))
+                                    .debug_selector(|| "host-search".into())
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .pl(px(10.))
+                                    .rounded_lg()
+                                    .bg(rgb(theme::INPUT_BG))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER_SUBTLE))
+                                    .child(icons::icon("search", 14., theme::TEXT_DIM))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&book.search).appearance(false)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .p(px(3.))
+                                    .rounded_lg()
+                                    .bg(rgb(theme::SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .flex_shrink_0()
+                                    .child(view_btn("view-grid", "grid", !book.compact).on_click(
+                                        cx.listener(|ui, _, _, cx| {
+                                            ui.book.compact = false;
+                                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(view_btn("view-list", "list", book.compact).on_click(
+                                        cx.listener(|ui, _, _, cx| {
+                                            ui.book.compact = true;
+                                            ui.book.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    ),
             );
         let stage = div()
             .flex_1()
@@ -637,18 +1024,22 @@ impl EasyCatty {
             .bg(rgb(theme::CANVAS))
             .flex()
             .flex_col()
-            .child(toolbar);
+            .child(header);
         if let Err(e) = book.db {
-            return stage.child(div().p_5().child(theme::alert(e)));
+            return stage.child(div().p_6().child(theme::alert(e)));
         }
         if indexes.is_empty() {
-            let (title, desc) = if book.rows.is_empty() {
+            let empty_book = book.rows.is_empty();
+            let (title, desc) = if empty_book {
                 (
-                    "暂无已保存主机",
-                    "在右侧面板填写主机地址、用户名与指纹即可立即连接，或保存常用服务器到主机库。",
+                    "开始管理你的 SSH 主机",
+                    "保存常用服务器地址、分组与核实后的主机指纹，随时一键打开终端与文件传输；也可以直接发起临时连接。",
                 )
             } else {
-                ("没有匹配的主机", "尝试调整搜索关键词或切换左侧筛选分类。")
+                (
+                    "没有匹配的主机",
+                    "当前筛选或搜索条件下没有结果，可以清空条件或新建一台主机。",
+                )
             };
             return stage.child(
                 div()
@@ -659,27 +1050,28 @@ impl EasyCatty {
                     .p_6()
                     .child(
                         div()
-                            .max_w(px(400.))
+                            .w(px(420.))
+                            .p_6()
+                            .rounded_2xl()
+                            .bg(rgb(theme::SURFACE))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap_3()
                             .child(
                                 div()
-                                    .w(px(48.))
-                                    .h(px(48.))
-                                    .rounded_xl()
+                                    .w(px(54.))
+                                    .h(px(54.))
+                                    .rounded_2xl()
                                     .bg(rgba(theme::ACCENT_BG))
                                     .border_1()
                                     .border_color(rgba(theme::ACCENT_BORDER))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .font_family("Consolas")
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_lg()
-                                    .text_color(rgb(theme::ACCENT_TEXT))
-                                    .child(">_"),
+                                    .child(icons::icon("server", 24., theme::ACCENT_TEXT)),
                             )
                             .child(
                                 div()
@@ -695,165 +1087,109 @@ impl EasyCatty {
                                     .text_center()
                                     .child(desc),
                             )
-                            .child(
-                                div()
-                                    .pt_2()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(theme::chip("独立会话守护", theme::TEXT_MUTED))
-                                    .child(theme::chip("DPAPI 凭据保护", theme::TEXT_MUTED))
-                                    .child(theme::chip("同连接 SFTP", theme::TEXT_MUTED)),
-                            ),
+                            .when(empty_book, |box_| {
+                                box_.child(
+                                    div()
+                                        .pt_2()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("empty-new-host")
+                                                .small()
+                                                .primary()
+                                                .label("＋ 添加第一台主机")
+                                                .on_click(cx.listener(|ui, _, w, cx| {
+                                                    ui.open_new_host(w, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("empty-quick")
+                                                .small()
+                                                .label("快速连接")
+                                                .on_click(cx.listener(|ui, _, w, cx| {
+                                                    ui.open_quick_connect(w, cx)
+                                                })),
+                                        ),
+                                )
+                            })
+                            .when(!empty_book, |box_| {
+                                box_.child(
+                                    div().pt_2().child(
+                                        Button::new("empty-reset")
+                                            .small()
+                                            .label("清空筛选条件")
+                                            .on_click(cx.listener(|ui, _, w, cx| {
+                                                ui.book.group_filter = None;
+                                                ui.book.filter = Filter::All;
+                                                ui.book
+                                                    .search
+                                                    .update(cx, |s, cx| s.set_value("", w, cx));
+                                                cx.notify();
+                                            })),
+                                    ),
+                                )
+                            }),
                     ),
             );
         }
+        if book.compact {
+            return stage.child(
+                div().flex_1().min_h_0().py_4().child(
+                    uniform_list(
+                        "hosts-list",
+                        indexes.len(),
+                        cx.processor(move |ui, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .filter_map(|index| {
+                                    let h = ui.book.rows.get(*indexes.get(index)?)?;
+                                    Some(ui.host_list_row(h, cx))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(book.scroll.clone())
+                    .size_full(),
+                ),
+            );
+        }
+        let vw = f32::from(window.viewport_size().width);
+        let drawer_w = if self.drawer.is_some() { 396. } else { 0. };
+        let avail = (vw - 224. - drawer_w - 48.).max(260.);
+        let cols = if avail >= 880. {
+            3
+        } else if avail >= 560. {
+            2
+        } else {
+            1
+        };
+        let row_count = indexes.len().div_ceil(cols);
         stage.child(
-            div().flex_1().min_h_0().py_3().child(
+            div().flex_1().min_h_0().py_4().child(
                 uniform_list(
-                    "hosts",
-                    indexes.len(),
+                    "hosts-grid",
+                    row_count,
                     cx.processor(move |ui, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .filter_map(|index| {
-                                let h = ui.book.rows.get(*indexes.get(index)?)?;
-                                let id = h.id;
-                                let selected = id == ui.book.selected;
-                                let missing_id = h.identity.is_some_and(|id| {
-                                    !ui.book.identities.iter().any(|i| i.id == id)
-                                });
-                                let auth_tag = ui.identity_name(h.identity).to_owned();
-                                let badge_text = theme::monogram(&h.name);
-                                let mut tags = div().flex().items_center().gap_1();
-                                if !h.group.is_empty() {
-                                    tags = tags
-                                        .child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+                            .map(|row_idx| {
+                                let start = row_idx * cols;
+                                let mut row = div()
+                                    .w_full()
+                                    .h(px(166.))
+                                    .px_6()
+                                    .pb(px(14.))
+                                    .flex()
+                                    .gap(px(14.));
+                                for col in 0..cols {
+                                    if let Some(h) =
+                                        indexes.get(start + col).and_then(|&i| ui.book.rows.get(i))
+                                    {
+                                        row = row.child(ui.host_card(h, cx));
+                                    } else {
+                                        row = row.child(div().flex_1().min_w_0());
+                                    }
                                 }
-                                if !h.tags.is_empty() {
-                                    tags =
-                                        tags.child(theme::chip(h.tags.clone(), theme::TEXT_MUTED));
-                                }
-                                Some(
-                                    div()
-                                        .id(("host", id as usize))
-                                        .debug_selector(|| format!("profile-{id}"))
-                                        .h(px(68.))
-                                        .px_5()
-                                        .pb(px(6.))
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .px_3()
-                                                .rounded_lg()
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    rgba(theme::ACCENT_BORDER)
-                                                } else {
-                                                    rgb(theme::BORDER_SUBTLE).into()
-                                                })
-                                                .bg(rgb(if selected {
-                                                    theme::SELECTED
-                                                } else {
-                                                    theme::SURFACE
-                                                }))
-                                                .hover(|s| s.bg(rgb(theme::ELEVATED)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap_3()
-                                                .child(
-                                                    div()
-                                                        .w(px(34.))
-                                                        .h(px(34.))
-                                                        .rounded_lg()
-                                                        .flex_shrink_0()
-                                                        .bg(rgba(if selected {
-                                                            theme::ACCENT_BG
-                                                        } else {
-                                                            theme::INFO_BG
-                                                        }))
-                                                        .border_1()
-                                                        .border_color(if selected {
-                                                            rgba(theme::ACCENT_BORDER)
-                                                        } else {
-                                                            rgb(theme::BORDER_SUBTLE).into()
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .font_family("Consolas")
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_xs()
-                                                        .text_color(rgb(if selected {
-                                                            theme::ACCENT_TEXT
-                                                        } else {
-                                                            theme::INFO
-                                                        }))
-                                                        .child(badge_text),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    div()
-                                                                        .truncate()
-                                                                        .text_sm()
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(rgb(
-                                                                            theme::TEXT,
-                                                                        ))
-                                                                        .child(h.name.clone()),
-                                                                )
-                                                                .when(h.favorite, |r| {
-                                                                    r.child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(rgb(
-                                                                                theme::WARN,
-                                                                            ))
-                                                                            .child("★"),
-                                                                    )
-                                                                })
-                                                                .when(missing_id, |r| {
-                                                                    r.child(theme::pill(
-                                                                        "待重绑",
-                                                                        theme::DANGER,
-                                                                        theme::DANGER_BG,
-                                                                    ))
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .truncate()
-                                                                .font_family("Consolas")
-                                                                .text_xs()
-                                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                                .child(format!(
-                                                                    "{}  ·  {auth_tag}",
-                                                                    h.label()
-                                                                )),
-                                                        ),
-                                                )
-                                                .when(
-                                                    !h.group.is_empty() || !h.tags.is_empty(),
-                                                    |row| row.child(tags),
-                                                ),
-                                        )
-                                        .on_click(cx.listener(move |ui, _, w, cx| {
-                                            ui.select_host(id, w, cx)
-                                        })),
-                                )
+                                row
                             })
                             .collect()
                     }),
@@ -862,5 +1198,346 @@ impl EasyCatty {
                 .size_full(),
             ),
         )
+    }
+
+    fn host_card(&self, h: &Host, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = h.id;
+        let selected = self.drawer == Some(Drawer::EditHost) && id == self.book.selected;
+        let missing_id = h
+            .identity
+            .is_some_and(|id| !self.book.identities.iter().any(|i| i.id == id));
+        let auth_tag = self.identity_name(h.identity).to_owned();
+        let (tone_fg, tone_bg, tone_border) = theme::badge_tone(&h.name);
+        let mut chips = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .overflow_hidden()
+            .h(px(22.));
+        if !h.group.is_empty() {
+            chips = chips.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+        }
+        chips = chips.child(theme::chip(auth_tag, theme::TEXT_MUTED));
+        if h.remembered {
+            chips = chips.child(theme::pill(
+                "已记凭据",
+                theme::SUCCESS_TEXT,
+                theme::SUCCESS_BG,
+            ));
+        }
+        div()
+            .id(("host", id as usize))
+            .debug_selector(|| format!("profile-{id}"))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(if selected {
+                rgba(theme::ACCENT_BORDER)
+            } else {
+                rgb(theme::BORDER_SUBTLE).into()
+            })
+            .bg(rgb(if selected {
+                theme::SELECTED
+            } else {
+                theme::SURFACE
+            }))
+            .hover(|s| {
+                s.border_color(if selected {
+                    rgba(theme::ACCENT_BORDER)
+                } else {
+                    rgb(theme::BORDER).into()
+                })
+                .bg(rgb(if selected {
+                    theme::SELECTED
+                } else {
+                    theme::ELEVATED
+                }))
+            })
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(38.))
+                            .h(px(38.))
+                            .rounded_lg()
+                            .flex_shrink_0()
+                            .bg(rgba(tone_bg))
+                            .border_1()
+                            .border_color(rgba(tone_border))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family("Consolas")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_xs()
+                            .text_color(rgb(tone_fg))
+                            .child(theme::monogram(&h.name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(h.name.clone()),
+                                    )
+                                    .when(h.favorite, |r| {
+                                        r.child(icons::icon("star-fill", 13., theme::WARN))
+                                    })
+                                    .when(missing_id, |r| {
+                                        r.child(theme::pill(
+                                            "待重绑",
+                                            theme::DANGER,
+                                            theme::DANGER_BG,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Consolas")
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(h.label()),
+                            ),
+                    ),
+            )
+            .child(chips)
+            .child(
+                div()
+                    .mt_auto()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(("edit-card", id as usize))
+                            .h(px(26.))
+                            .px_2()
+                            .rounded_md()
+                            .hover(|s| s.bg(rgb(theme::CANVAS)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icons::icon("edit", 12., theme::TEXT_MUTED))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("编辑"),
+                            )
+                            .on_click(cx.listener(move |ui, _, w, cx| {
+                                cx.stop_propagation();
+                                ui.open_edit_host(id, w, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("connect-card", id as usize))
+                            .h(px(26.))
+                            .px_3()
+                            .rounded_md()
+                            .bg(rgba(theme::ACCENT_BG))
+                            .border_1()
+                            .border_color(rgba(theme::ACCENT_BORDER))
+                            .hover(|s| s.bg(rgb(theme::ACCENT)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icons::icon("plug", 12., theme::TEXT))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("连接"),
+                            )
+                            .on_click(cx.listener(move |ui, _, w, cx| {
+                                cx.stop_propagation();
+                                ui.connect_saved_host(id, w, cx);
+                            })),
+                    ),
+            )
+            .on_click(cx.listener(move |ui, _, w, cx| ui.open_edit_host(id, w, cx)))
+    }
+
+    fn host_list_row(&self, h: &Host, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = h.id;
+        let selected = self.drawer == Some(Drawer::EditHost) && id == self.book.selected;
+        let missing_id = h
+            .identity
+            .is_some_and(|id| !self.book.identities.iter().any(|i| i.id == id));
+        let auth_tag = self.identity_name(h.identity).to_owned();
+        let (tone_fg, tone_bg, tone_border) = theme::badge_tone(&h.name);
+        let mut tags = div().flex().items_center().gap(px(6.)).flex_shrink_0();
+        if !h.group.is_empty() {
+            tags = tags.child(theme::chip(h.group.clone(), theme::ACCENT_TEXT));
+        }
+        tags = tags.child(theme::chip(auth_tag, theme::TEXT_MUTED));
+        if h.remembered {
+            tags = tags.child(theme::pill(
+                "已记凭据",
+                theme::SUCCESS_TEXT,
+                theme::SUCCESS_BG,
+            ));
+        }
+        div()
+            .id(("host", id as usize))
+            .debug_selector(|| format!("profile-{id}"))
+            .w_full()
+            .h(px(58.))
+            .px_6()
+            .pb(px(6.))
+            .child(
+                div()
+                    .size_full()
+                    .px_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if selected {
+                        rgba(theme::ACCENT_BORDER)
+                    } else {
+                        rgb(theme::BORDER_SUBTLE).into()
+                    })
+                    .bg(rgb(if selected {
+                        theme::SELECTED
+                    } else {
+                        theme::SURFACE
+                    }))
+                    .hover(|s| s.bg(rgb(theme::ELEVATED)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .rounded_md()
+                            .flex_shrink_0()
+                            .bg(rgba(tone_bg))
+                            .border_1()
+                            .border_color(rgba(tone_border))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family("Consolas")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_xs()
+                            .text_color(rgb(tone_fg))
+                            .child(theme::monogram(&h.name)),
+                    )
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(h.name.clone()),
+                            )
+                            .when(h.favorite, |r| {
+                                r.child(icons::icon("star-fill", 12., theme::WARN))
+                            })
+                            .when(missing_id, |r| {
+                                r.child(theme::pill("待重绑", theme::DANGER, theme::DANGER_BG))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(h.label()),
+                    )
+                    .child(tags)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id(("edit-row", id as usize))
+                                    .h(px(26.))
+                                    .px_2()
+                                    .rounded_md()
+                                    .hover(|s| s.bg(rgb(theme::CANVAS)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child("编辑")
+                                    .on_click(cx.listener(move |ui, _, w, cx| {
+                                        cx.stop_propagation();
+                                        ui.open_edit_host(id, w, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("connect-row", id as usize))
+                                    .h(px(26.))
+                                    .px_3()
+                                    .rounded_md()
+                                    .bg(rgba(theme::ACCENT_BG))
+                                    .border_1()
+                                    .border_color(rgba(theme::ACCENT_BORDER))
+                                    .hover(|s| s.bg(rgb(theme::ACCENT)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::TEXT))
+                                    .child("连接")
+                                    .on_click(cx.listener(move |ui, _, w, cx| {
+                                        cx.stop_propagation();
+                                        ui.connect_saved_host(id, w, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .on_click(cx.listener(move |ui, _, w, cx| ui.open_edit_host(id, w, cx)))
     }
 }

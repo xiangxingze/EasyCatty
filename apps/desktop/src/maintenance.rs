@@ -38,21 +38,24 @@ impl EasyCatty {
     }
 
     pub fn maintenance(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_3().text_sm().child(
-            div()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .bg(rgb(theme::CANVAS))
-                .border_1()
-                .border_color(rgb(theme::BORDER_SUBTLE))
-                .font_family("Consolas")
-                .text_xs()
-                .text_color(rgb(theme::TEXT_MUTED))
-                .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
-        );
+        let mut backup = theme::section_card()
+            .bg(rgb(theme::SURFACE))
+            .child(theme::section_label("主机库备份与恢复"))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(theme::CANVAS))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .font_family("Consolas")
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
+            );
         if let Err(reason) = self.book.library() {
-            panel = panel
+            backup = backup
                 .child(theme::alert(reason))
                 .child(
                     div()
@@ -75,7 +78,7 @@ impl EasyCatty {
                         .on_click(cx.listener(Self::retry_library)),
                 );
         } else {
-            panel = panel
+            backup = backup
                 .child(
                     div()
                         .text_xs()
@@ -123,6 +126,7 @@ impl EasyCatty {
                                     if result.is_ok() {
                                         ui.select_host(0, w, cx);
                                         ui.book.filter = Filter::All;
+                                        ui.book.group_filter = None;
                                         ui.book.search.update(cx, |s, cx| s.set_value("", w, cx));
                                         ui.page = Page::Form;
                                     }
@@ -134,7 +138,15 @@ impl EasyCatty {
                         ),
                 );
         }
-        panel
+        let diagnostics = theme::section_card()
+            .bg(rgb(theme::SURFACE))
+            .child(theme::section_label("脱敏诊断信息"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("仅包含状态类别与版本号，不包含主机地址、账号、凭据或终端内容。"),
+            )
             .child(
                 div()
                     .p_3()
@@ -147,6 +159,35 @@ impl EasyCatty {
                     .text_color(rgb(theme::TEXT_MUTED))
                     .child(self.diagnostics()),
             )
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("report")
+                        .debug_selector(|| "report".into())
+                        .small()
+                        .ghost()
+                        .label("保存为 diagnostics.txt")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.error = Some(
+                                Library::local_dir()
+                                    .and_then(|dir| {
+                                        library::write_new(
+                                            &dir.join("diagnostics.txt"),
+                                            ui.diagnostics().as_bytes(),
+                                        )
+                                    })
+                                    .err()
+                                    .unwrap_or("脱敏报告已保存到资料目录，未上传。"),
+                            );
+                            cx.notify();
+                        })),
+                ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(backup)
+            .child(diagnostics)
             .child(
                 div()
                     .pt_2()
@@ -163,27 +204,6 @@ impl EasyCatty {
                             .on_click(cx.listener(|ui, _, _, cx| {
                                 ui.page = Page::Form;
                                 ui.error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("report")
-                            .debug_selector(|| "report".into())
-                            .small()
-                            .ghost()
-                            .label("保存为 diagnostics.txt")
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.error = Some(
-                                    Library::local_dir()
-                                        .and_then(|dir| {
-                                            library::write_new(
-                                                &dir.join("diagnostics.txt"),
-                                                ui.diagnostics().as_bytes(),
-                                            )
-                                        })
-                                        .err()
-                                        .unwrap_or("脱敏报告已保存到资料目录，未上传。"),
-                                );
                                 cx.notify();
                             })),
                     ),

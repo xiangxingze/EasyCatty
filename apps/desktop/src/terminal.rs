@@ -372,7 +372,7 @@ impl EasyCatty {
         } else if frame.demo {
             (theme::INFO, theme::INFO_BG, theme::INFO)
         } else {
-            (theme::ACCENT_TEXT, theme::ACCENT_BG, theme::ACCENT)
+            (theme::SUCCESS_TEXT, theme::SUCCESS_BG, theme::SUCCESS)
         };
         let focus = self.focus.clone();
         let view = cx.entity();

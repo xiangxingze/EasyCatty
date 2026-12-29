@@ -53,15 +53,47 @@ impl EasyCatty {
     }
 
     pub fn identity_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match (self.book.identity, self.book.current_identity()) {
-            (_, Some(i)) => format!("身份：{} · {}", i.name, self.book.secret_label()),
-            (Some(_), _) => "⚠ 身份缺失 · 重新绑定".to_string(),
-            _ => "选择或新建身份".to_string(),
+        let (label, color) = match (self.book.identity, self.book.current_identity()) {
+            (_, Some(i)) => (
+                format!("{} · {}", i.name, self.book.secret_label()),
+                theme::TEXT,
+            ),
+            (Some(_), _) => ("身份缺失 · 点击重新绑定".to_string(), theme::DANGER),
+            _ => ("选择或新建身份".to_string(), theme::TEXT_MUTED),
         };
-        Button::new("manage-identities")
-            .small()
-            .w_full()
-            .label(label)
+        div()
+            .id("manage-identities")
+            .h(px(34.))
+            .px_3()
+            .rounded_lg()
+            .bg(rgb(theme::INPUT_BG))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .hover(|s| s.bg(rgb(theme::ELEVATED)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icons::icon("key", 14., theme::TEXT_MUTED))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(rgb(color))
+                            .child(label),
+                    ),
+            )
+            .child(icons::icon("chevron-right", 14., theme::TEXT_DIM))
             .on_click(cx.listener(|ui, _, w, cx| {
                 ui.error = ui.book.refresh().err();
                 if ui.error.is_none() {
@@ -78,15 +110,18 @@ impl EasyCatty {
 
     pub fn identity_panel(&self, cx: &mut Context<Self>) -> Div {
         let b = &self.book;
-        let mut panel = div().flex().flex_col().gap_3();
         if let Some(id) = b.removing {
             let mut affected = Vec::new();
-            panel = panel.child(theme::alert(
-                "确认删除此身份？关联主机保留，已记住的凭据会清除。",
-            ));
+            let mut card = theme::section_card()
+                .max_w(px(560.))
+                .bg(rgb(theme::SURFACE))
+                .child(theme::section_label("删除身份确认"))
+                .child(theme::alert(
+                    "确认删除此身份？关联主机保留，已记住的凭据会清除。",
+                ));
             for h in b.rows.iter().filter(|h| h.identity == Some(id)) {
                 affected.push(h.id);
-                panel = panel.child(
+                card = card.child(
                     div()
                         .px_3()
                         .py_2()
@@ -100,110 +135,147 @@ impl EasyCatty {
                 );
             }
             affected.sort_unstable();
-            return panel
-                .child(
-                    Button::new("confirm")
-                        .small()
-                        .danger()
-                        .label(format!("删除身份，影响 {} 台主机", affected.len()))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.error = ui
-                                .book
-                                .library()
-                                .and_then(|db| db.remove_identity(id, &affected))
-                                .and_then(|_| ui.book.refresh())
-                                .err();
-                            ui.book.removing = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("abort")
-                        .small()
-                        .ghost()
-                        .label("取消")
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.book.removing = None;
-                            cx.notify();
-                        })),
-                );
-        }
-        panel = panel
-            .child(
+            return card.child(
                 div()
+                    .pt_2()
                     .flex()
+                    .items_center()
                     .gap_2()
                     .child(
-                        Button::new("back")
+                        Button::new("confirm")
                             .small()
-                            .label("返回")
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.page = Page::Form;
-                                ui.error = None;
+                            .danger()
+                            .label(format!("删除身份，影响 {} 台主机", affected.len()))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.error = ui
+                                    .book
+                                    .library()
+                                    .and_then(|db| db.remove_identity(id, &affected))
+                                    .and_then(|_| ui.book.refresh())
+                                    .err();
+                                ui.book.removing = None;
                                 cx.notify();
                             })),
                     )
+                    .child(Button::new("abort").small().ghost().label("取消").on_click(
+                        cx.listener(|ui, _, _, cx| {
+                            ui.book.removing = None;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        let mut list = theme::section_card()
+            .flex_1()
+            .min_w_0()
+            .bg(rgb(theme::SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(theme::section_label("已保存身份"))
+                            .child(theme::pill(
+                                format!("{}", b.identities.len()),
+                                theme::TEXT_MUTED,
+                                theme::ACCENT_BG,
+                            )),
+                    )
                     .child(
                         Button::new("unlink")
-                            .small()
+                            .xsmall()
                             .ghost()
                             .label("不绑定 · 手动密码")
                             .on_click(cx.listener(|ui, _, w, cx| ui.bind(None, w, cx))),
                     ),
-            )
-            .child(
+            );
+        if b.identities.is_empty() {
+            list = list.child(
                 div()
+                    .py_6()
                     .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("选择后回到主机表单，保存主机才会写入关联。"),
+                    .text_color(rgb(theme::TEXT_DIM))
+                    .text_center()
+                    .child("尚未保存身份，可在右侧新建用户名或加密 OpenSSH 私钥配置。"),
             );
-        for i in &b.identities {
-            let id = i.id;
-            let (kind, k_fg, k_bg) = if i.key_path.is_empty() {
-                ("密码", theme::INFO, theme::INFO_BG)
-            } else {
-                ("加密私钥", theme::ACCENT_TEXT, theme::ACCENT_BG)
-            };
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(format!("{} · {}", i.name, i.user)),
-                    )
-                    .child(theme::pill(kind, k_fg, k_bg))
-                    .child(
-                        Button::new(("bind", id as usize))
-                            .xsmall()
-                            .label("选择")
-                            .on_click(cx.listener(move |ui, _, w, cx| ui.bind(Some(id), w, cx))),
-                    )
-                    .child(
-                        Button::new(("remove-id", id as usize))
-                            .xsmall()
-                            .ghost()
-                            .label("删除")
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.book.removing = Some(id);
-                                cx.notify();
-                            })),
-                    ),
-            );
+        } else {
+            for i in &b.identities {
+                let id = i.id;
+                let used = b.rows.iter().filter(|h| h.identity == Some(id)).count();
+                let (kind, k_fg, k_bg) = if i.key_path.is_empty() {
+                    ("密码", theme::INFO, theme::INFO_BG)
+                } else {
+                    ("加密私钥", theme::ACCENT_TEXT, theme::ACCENT_BG)
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .px_3()
+                        .py(px(10.))
+                        .rounded_lg()
+                        .bg(rgb(theme::CANVAS))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .child(icons::icon("key", 15., k_fg))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(i.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_family("Consolas")
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(format!("{}  ·  关联 {} 台主机", i.user, used)),
+                                ),
+                        )
+                        .child(theme::pill(kind, k_fg, k_bg))
+                        .child(
+                            Button::new(("bind", id as usize))
+                                .xsmall()
+                                .label("选择")
+                                .on_click(
+                                    cx.listener(move |ui, _, w, cx| ui.bind(Some(id), w, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new(("remove-id", id as usize))
+                                .xsmall()
+                                .ghost()
+                                .label("删除")
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.book.removing = Some(id);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
-        panel
-            .child(theme::divider())
+        let create = theme::section_card()
+            .w(px(340.))
+            .flex_shrink_0()
+            .bg(rgb(theme::SURFACE))
+            .child(theme::section_label("新建身份"))
             .child(field("新身份名称", &b.identity_name, 0))
             .child(field("身份用户名", &b.identity_user, 1))
             .child(field("加密 OpenSSH 私钥路径（可选）", &b.key_path, 2))
@@ -211,6 +283,7 @@ impl EasyCatty {
                 Button::new("create-id")
                     .small()
                     .primary()
+                    .w_full()
                     .label("新建并选择")
                     .on_click(cx.listener(|ui, _, w, cx| {
                         let b = &ui.book;
@@ -237,7 +310,34 @@ impl EasyCatty {
                             }
                         }
                     })),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("选择后回到主机表单，保存主机才会写入关联。"),
+                    )
+                    .child(
+                        Button::new("back")
+                            .small()
+                            .label("返回主机")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.page = Page::Form;
+                                ui.error = None;
+                                cx.notify();
+                            })),
+                    ),
             )
+            .child(div().flex().items_start().gap_4().child(list).child(create))
     }
 
     pub fn pin_panel(&self, old: &Target, new: &Target, cx: &mut Context<Self>) -> Div {

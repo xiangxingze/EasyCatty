@@ -31,6 +31,8 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     apply(Update::Form(None), cx);
+    cx.update(|w, cx| view.update(cx, |ui, cx| ui.open_quick_connect(w, cx)));
+    cx.run_until_parked();
     cx.simulate_keystrokes("a b");
     cx.update(|_, cx| {
         let ui = view.read(cx);

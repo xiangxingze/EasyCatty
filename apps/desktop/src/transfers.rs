@@ -180,7 +180,7 @@ impl EasyCatty {
                                 .child(theme::pill(
                                     format!("进行中 {active_count} / 共 {}", self.jobs.len()),
                                     theme::TEXT_MUTED,
-                                    theme::INFO_BG,
+                                    theme::ACCENT_BG,
                                 )),
                         )
                         .child(
@@ -196,168 +196,8 @@ impl EasyCatty {
                                 })),
                         ),
                 )
-                .when_some(self.error, |p, e| p.child(theme::alert(e)));
-            let mut list = div()
-                .id("jobs")
-                .debug_selector(|| {
-                    self.jobs
-                        .first()
-                        .map_or("empty".to_owned(), |j| format!("task-{:?}", j.state))
-                })
-                .max_h(px(370.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2();
-            if self.jobs.is_empty() {
-                list = list.child(
-                    div()
-                        .py_6()
-                        .px_4()
-                        .rounded_lg()
-                        .bg(rgb(theme::CANVAS))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_DIM))
-                        .text_center()
-                        .child("暂无传输任务。进入 SSH 会话并打开 SFTP 面板即可传输文件。"),
-                );
-            }
-            for job in self.jobs.iter().rev() {
-                let id = job.id;
-                let direction = if job.plan.from == Side::Local {
-                    "上传"
-                } else {
-                    "下载"
-                };
-                let (status, s_fg, s_bg, bar_color) = match job.state {
-                    State::Queued => ("排队中", theme::TEXT_MUTED, theme::INFO_BG, theme::INFO),
-                    State::Running => ("传输中", theme::INFO, theme::INFO_BG, theme::ACCENT),
-                    State::Canceling => ("正在取消", theme::WARN, theme::WARN_BG, theme::WARN),
-                    State::Committing => (
-                        "正在完成",
-                        theme::ACCENT_TEXT,
-                        theme::ACCENT_BG,
-                        theme::ACCENT,
-                    ),
-                    State::Done => (
-                        "已完成",
-                        theme::ACCENT_TEXT,
-                        theme::ACCENT_BG,
-                        theme::ACCENT,
-                    ),
-                    State::Failed(e) => {
-                        (e.message(), theme::DANGER, theme::DANGER_BG, theme::DANGER)
-                    }
-                };
-                let ratio = if matches!(job.state, State::Done) {
-                    1.0_f32
-                } else if job.total > 0 {
-                    (job.bytes as f64 / job.total as f64).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0_f32
-                };
-                let mut row = div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(theme::CANVAS))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(theme::pill(direction, theme::INFO, theme::INFO_BG))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(format!(
-                                                "#{id} · {} · {}@{}:{}",
-                                                job.plan.name,
-                                                job.target.user,
-                                                job.target.host,
-                                                job.target.port
-                                            )),
-                                    )
-                                    .child(theme::pill(status, s_fg, s_bg)),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(5.))
-                                    .rounded_full()
-                                    .bg(rgb(theme::ELEVATED))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(ratio))
-                                            .rounded_full()
-                                            .bg(rgb(bar_color)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Consolas")
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(format!(
-                                        "{:.0}%  ·  {} / {}  ·  {}/s",
-                                        ratio * 100.,
-                                        theme::format_bytes(job.bytes),
-                                        theme::format_bytes(job.total),
-                                        theme::format_bytes(job.speed)
-                                    )),
-                            ),
-                    );
-                match job.state {
-                    State::Queued | State::Running => {
-                        row = row.child(
-                            Button::new(("cancel-transfer", id as usize))
-                                .xsmall()
-                                .label("取消")
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if ui.requests.try_send(Request::CancelTransfer(id)).is_err() {
-                                        ui.error = Some("未发送取消请求，请重试。");
-                                        cx.notify()
-                                    }
-                                })),
-                        );
-                    }
-                    State::Failed(problem) => {
-                        row = row.child(
-                            Button::new(("retry", id as usize))
-                                .xsmall()
-                                .label(if problem == Problem::Exists {
-                                    "核对覆盖"
-                                } else {
-                                    "重试"
-                                })
-                                .on_click(cx.listener(move |ui, _, _, cx| ui.retry(id, cx))),
-                        );
-                    }
-                    _ => {}
-                }
-                list = list.child(row);
-            }
-            panel = panel.child(list);
+                .when_some(self.error, |p, e| p.child(theme::alert(e)))
+                .child(self.transfer_jobs(cx));
         }
         div()
             .size_full()
@@ -367,5 +207,213 @@ impl EasyCatty {
             .bg(rgb(theme::CANVAS))
             .text_color(rgb(theme::TEXT))
             .child(panel)
+    }
+
+    pub fn transfer_queue_view(&self, cx: &mut Context<Self>) -> Div {
+        let active_count = self.jobs.iter().filter(|t| t.state.active()).count();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(theme::pill(
+                        format!("进行中 {active_count} / 共 {}", self.jobs.len()),
+                        theme::TEXT_MUTED,
+                        theme::ACCENT_BG,
+                    ))
+                    .child(
+                        Button::new("back")
+                            .debug_selector(|| "back".into())
+                            .small()
+                            .label("返回主机库")
+                            .on_click(cx.listener(|ui, _, w, cx| {
+                                ui.queue_visible = false;
+                                ui.error = None;
+                                ui.focus.focus(w);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(self.transfer_jobs(cx))
+    }
+
+    fn transfer_jobs(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut list = div()
+            .id("jobs")
+            .debug_selector(|| {
+                self.jobs
+                    .first()
+                    .map_or("empty".to_owned(), |j| format!("task-{:?}", j.state))
+            })
+            .max_h(px(370.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2();
+        if self.jobs.is_empty() {
+            list = list.child(
+                div()
+                    .py_8()
+                    .px_4()
+                    .rounded_xl()
+                    .bg(rgb(theme::SURFACE))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(icons::icon("transfer", 22., theme::TEXT_DIM))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::TEXT))
+                            .child("暂无传输任务"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("进入 SSH 会话并打开 SFTP 面板即可上传或下载文件。"),
+                    ),
+            );
+        }
+        for job in self.jobs.iter().rev() {
+            let id = job.id;
+            let direction = if job.plan.from == Side::Local {
+                "上传"
+            } else {
+                "下载"
+            };
+            let (status, s_fg, s_bg, bar_color) = match job.state {
+                State::Queued => ("排队中", theme::TEXT_MUTED, theme::INFO_BG, theme::INFO),
+                State::Running => ("传输中", theme::INFO, theme::INFO_BG, theme::ACCENT),
+                State::Canceling => ("正在取消", theme::WARN, theme::WARN_BG, theme::WARN),
+                State::Committing => (
+                    "正在完成",
+                    theme::ACCENT_TEXT,
+                    theme::ACCENT_BG,
+                    theme::ACCENT,
+                ),
+                State::Done => (
+                    "已完成",
+                    theme::SUCCESS_TEXT,
+                    theme::SUCCESS_BG,
+                    theme::SUCCESS,
+                ),
+                State::Failed(e) => (e.message(), theme::DANGER, theme::DANGER_BG, theme::DANGER),
+            };
+            let ratio = if matches!(job.state, State::Done) {
+                1.0_f32
+            } else if job.total > 0 {
+                (job.bytes as f64 / job.total as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0_f32
+            };
+            let mut row = div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(theme::CANVAS))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(theme::pill(direction, theme::INFO, theme::INFO_BG))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(format!(
+                                            "#{id} · {} · {}@{}:{}",
+                                            job.plan.name,
+                                            job.target.user,
+                                            job.target.host,
+                                            job.target.port
+                                        )),
+                                )
+                                .child(theme::pill(status, s_fg, s_bg)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(rgb(theme::ELEVATED))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded_full()
+                                        .bg(rgb(bar_color)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(format!(
+                                    "{:.0}%  ·  {} / {}  ·  {}/s",
+                                    ratio * 100.,
+                                    theme::format_bytes(job.bytes),
+                                    theme::format_bytes(job.total),
+                                    theme::format_bytes(job.speed)
+                                )),
+                        ),
+                );
+            match job.state {
+                State::Queued | State::Running => {
+                    row = row.child(
+                        Button::new(("cancel-transfer", id as usize))
+                            .xsmall()
+                            .label("取消")
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                if ui.requests.try_send(Request::CancelTransfer(id)).is_err() {
+                                    ui.error = Some("未发送取消请求，请重试。");
+                                    cx.notify()
+                                }
+                            })),
+                    );
+                }
+                State::Failed(problem) => {
+                    row = row.child(
+                        Button::new(("retry", id as usize))
+                            .xsmall()
+                            .label(if problem == Problem::Exists {
+                                "核对覆盖"
+                            } else {
+                                "重试"
+                            })
+                            .on_click(cx.listener(move |ui, _, _, cx| ui.retry(id, cx))),
+                    );
+                }
+                _ => {}
+            }
+            list = list.child(row);
+        }
+        list
     }
 }
