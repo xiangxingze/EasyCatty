@@ -11,6 +11,12 @@ use alacritty_terminal::{
     vte::ansi::{ClearMode, Color, CursorShape, Handler, NamedColor, Processor, Rgb},
 };
 use protocol::{BACKGROUND, Direction, Input, Screen, Size, Span, Style, View};
+use std::{
+    fs::{self, File},
+    io::{self, BufWriter, Write},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::mpsc;
 
 fn color(color: Color, overrides: &Colors) -> u32 {
@@ -71,6 +77,110 @@ pub struct Terminal {
     demo: bool,
     hit: Option<i32>,
     found: Option<bool>,
+    logger: Option<SessionLogger>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnsiState {
+    Normal,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+}
+
+fn strip_ansi(state: &mut AnsiState, bytes: &[u8], out: &mut Vec<u8>) {
+    for &b in bytes {
+        match *state {
+            AnsiState::Normal => match b {
+                0x1b => *state = AnsiState::Esc,
+                b'\r' => {}
+                0x00..=0x08 | 0x0b..=0x0c | 0x0e..=0x1a | 0x1c..=0x1f | 0x7f => {}
+                _ => out.push(b),
+            },
+            AnsiState::Esc => match b {
+                b'[' => *state = AnsiState::Csi,
+                b']' => *state = AnsiState::Osc,
+                b'(' | b')' | b'*' | b'+' => *state = AnsiState::Csi,
+                _ => *state = AnsiState::Normal,
+            },
+            AnsiState::Csi => {
+                if (0x40..=0x7e).contains(&b) {
+                    *state = AnsiState::Normal;
+                }
+            }
+            AnsiState::Osc => match b {
+                0x07 => *state = AnsiState::Normal,
+                0x1b => *state = AnsiState::OscEsc,
+                _ => {}
+            },
+            AnsiState::OscEsc => {
+                *state = AnsiState::Normal;
+            }
+        }
+    }
+}
+
+struct SessionLogger {
+    filename: String,
+    writer: BufWriter<File>,
+    state: AnsiState,
+    scratch: Vec<u8>,
+}
+
+impl SessionLogger {
+    fn start(session_id: u64, label: &str) -> io::Result<Self> {
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = root.join("EasyCatty").join("logs");
+        fs::create_dir_all(&dir)?;
+        let safe: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(32)
+            .collect();
+        let safe = if safe.trim_matches('_').is_empty() {
+            "session".to_owned()
+        } else {
+            safe
+        };
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let filename = format!("session-{session_id}-{safe}-{ts}.log");
+        let file = File::create(dir.join(&filename))?;
+        Ok(Self {
+            filename,
+            writer: BufWriter::new(file),
+            state: AnsiState::Normal,
+            scratch: Vec::with_capacity(512),
+        })
+    }
+
+    fn write_raw(&mut self, bytes: &[u8]) {
+        self.scratch.clear();
+        strip_ansi(&mut self.state, bytes, &mut self.scratch);
+        if !self.scratch.is_empty() {
+            let _ = self.writer.write_all(&self.scratch);
+            if self.scratch.contains(&b'\n') {
+                let _ = self.writer.flush();
+            }
+        }
+    }
+}
+
+impl Drop for SessionLogger {
+    fn drop(&mut self) {
+        let _ = self.writer.flush();
+    }
 }
 
 fn visible(line: &mut String, cell: &Cell) {
@@ -98,12 +208,26 @@ impl Terminal {
             demo,
             hit: None,
             found: None,
+            logger: None,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        if let Some(logger) = &mut self.logger {
+            logger.write_raw(bytes);
+        }
         self.parser.advance(&mut self.term, bytes);
         self.dirty = true;
+    }
+
+    pub fn toggle_log(&mut self, session_id: u64, label: &str) -> io::Result<Option<String>> {
+        if self.logger.take().is_some() {
+            return Ok(None);
+        }
+        let logger = SessionLogger::start(session_id, label)?;
+        let name = logger.filename.clone();
+        self.logger = Some(logger);
+        Ok(Some(name))
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -383,5 +507,17 @@ mod tests {
                 rows: 120
             }
         );
+    }
+
+    #[test]
+    fn session_logger_strips_ansi_and_preserves_utf8() {
+        let mut state = AnsiState::Normal;
+        let mut out = Vec::new();
+        strip_ansi(
+            &mut state,
+            "\x1b[31mERROR\x1b[0m: 磁盘已满\r\n\x1b]0;window-title\x07OK\r\n".as_bytes(),
+            &mut out,
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), "ERROR: 磁盘已满\nOK\n");
     }
 }

@@ -1,12 +1,18 @@
 use crate::ssh::Transport;
-use protocol::files::{Browse, Entry, Folder, Problem, Side, child};
-use russh_sftp::{client::error::Error, protocol::StatusCode};
+use protocol::files::{Browse, Entry, Folder, Problem, Side, TextFile, child};
+use russh_sftp::{
+    client::error::Error,
+    protocol::{OpenFlags, StatusCode},
+};
 use std::{
     fs, io,
     os::windows::fs::MetadataExt,
     path::{Component, Path, Prefix},
     time::Duration,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub const MAX_EDIT_BYTES: usize = 512 * 1024;
 
 pub fn local_error(err: io::Error) -> Problem {
     match err.kind() {
@@ -92,6 +98,129 @@ pub fn remote_folder(path: &str) -> bool {
         && path.len() <= 4096
         && !path.chars().any(char::is_control)
         && !path.split('/').any(|p| matches!(p, "." | ".."))
+}
+
+fn split_remote_file(path: &str) -> Result<(&str, &str), Problem> {
+    if !remote_folder(path) || path == "/" || path.ends_with('/') {
+        return Err(Problem::Invalid);
+    }
+    let (head, name) = path.rsplit_once('/').ok_or(Problem::Invalid)?;
+    if !safe_name(name) {
+        return Err(Problem::Invalid);
+    }
+    let parent = if head.is_empty() { "/" } else { head };
+    Ok((parent, name))
+}
+
+pub async fn read_remote_text(link: Transport, path: String) -> Result<TextFile, Problem> {
+    let (parent, name) = split_remote_file(&path)?;
+    let parent = parent.to_owned();
+    let name = name.to_owned();
+    tokio::time::timeout(Duration::from_secs(20), async move {
+        let sftp = link.sftp().await?;
+        let canon_parent = sftp.canonicalize(parent).await.map_err(remote_error)?;
+        if !remote_folder(&canon_parent) {
+            return Err(Problem::Invalid);
+        }
+        let full = child(Side::Remote, &canon_parent, &name);
+        let meta = sftp.symlink_metadata(&full).await.map_err(remote_error)?;
+        if !meta.is_regular() {
+            return Err(Problem::Invalid);
+        }
+        if meta.size.unwrap_or(0) > MAX_EDIT_BYTES as u64 {
+            return Err(Problem::TooLarge);
+        }
+        let mut file = sftp.open(&full).await.map_err(remote_error)?;
+        let mut bytes = Vec::with_capacity(meta.size.unwrap_or(0) as usize);
+        let mut limited = (&mut file).take((MAX_EDIT_BYTES + 1) as u64);
+        limited
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| Problem::Io)?;
+        if bytes.len() > MAX_EDIT_BYTES {
+            return Err(Problem::TooLarge);
+        }
+        if bytes.contains(&0) {
+            return Err(Problem::Binary);
+        }
+        let content = String::from_utf8(bytes).map_err(|_| Problem::Binary)?;
+        Ok(TextFile {
+            path: full,
+            content,
+            mtime: meta.mtime,
+        })
+    })
+    .await
+    .map_err(|_| Problem::Disconnected)?
+}
+
+pub async fn write_remote_text(
+    link: Transport,
+    path: String,
+    content: String,
+    expected_mtime: Option<u32>,
+) -> Result<Option<u32>, Problem> {
+    if content.len() > MAX_EDIT_BYTES {
+        return Err(Problem::TooLarge);
+    }
+    let (parent, name) = split_remote_file(&path)?;
+    let parent = parent.to_owned();
+    let name = name.to_owned();
+    tokio::time::timeout(Duration::from_secs(20), async move {
+        let sftp = link.sftp().await?;
+        let canon_parent = sftp.canonicalize(parent).await.map_err(remote_error)?;
+        if !remote_folder(&canon_parent) {
+            return Err(Problem::Invalid);
+        }
+        let full = child(Side::Remote, &canon_parent, &name);
+        let meta = sftp.symlink_metadata(&full).await.map_err(remote_error)?;
+        if !meta.is_regular() {
+            return Err(Problem::Invalid);
+        }
+        if meta.mtime != expected_mtime {
+            return Err(Problem::Changed);
+        }
+        let tmp = child(
+            Side::Remote,
+            &canon_parent,
+            &format!(".easycatty-edit-{:032x}.part", rand::random::<u128>()),
+        );
+        let mut output = sftp
+            .open_with_flags(
+                tmp.clone(),
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+            )
+            .await
+            .map_err(remote_error)?;
+        let res = async {
+            output
+                .write_all(content.as_bytes())
+                .await
+                .map_err(|_| Problem::Io)?;
+            output.flush().await.map_err(|_| Problem::Io)?;
+            output.close().await.map_err(|_| Problem::Io)?;
+            let written = sftp.symlink_metadata(&tmp).await.map_err(remote_error)?;
+            if written.size != Some(content.len() as u64) {
+                return Err(Problem::Changed);
+            }
+            let current = sftp.symlink_metadata(&full).await.map_err(remote_error)?;
+            if current.mtime != expected_mtime {
+                return Err(Problem::Changed);
+            }
+            if !sftp.posix_rename(&tmp, &full).await.map_err(remote_error)? {
+                return Err(Problem::UnsafeReplace);
+            }
+            let updated = sftp.symlink_metadata(&full).await.map_err(remote_error)?;
+            Ok(updated.mtime)
+        }
+        .await;
+        if res.is_err() {
+            let _ = sftp.remove_file(tmp).await;
+        }
+        res
+    })
+    .await
+    .map_err(|_| Problem::Disconnected)?
 }
 
 fn local(req: Browse) -> Result<Folder, Problem> {
@@ -204,6 +333,11 @@ mod tests {
         assert!(safe_name(".config"));
         assert!(!remote_folder("/test/../other"));
         assert!(local_folder("relative").is_err());
+        assert_eq!(split_remote_file("/etc/hosts").unwrap(), ("/etc", "hosts"));
+        assert_eq!(split_remote_file("/motd").unwrap(), ("/", "motd"));
+        assert!(split_remote_file("/").is_err());
+        assert!(split_remote_file("/etc/").is_err());
+        assert!(split_remote_file("/etc/../passwd").is_err());
     }
 
     #[test]

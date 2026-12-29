@@ -60,6 +60,7 @@ fn terminal_focus_composition_and_key_routing(cx: &mut TestAppContext) {
                 connection: None,
                 online: true,
                 local: false,
+                log_file: None,
             }],
             Some(1),
         ),
@@ -291,6 +292,7 @@ fn tab_switch_requires_fresh_frame_and_disconnect_is_local(cx: &mut TestAppConte
                     connection: None,
                     online: true,
                     local: false,
+                    log_file: None,
                 })
                 .collect(),
             Some(active),
@@ -348,6 +350,7 @@ fn clipboard_never_sends_unconfirmed_or_retargeted_input(cx: &mut TestAppContext
                     connection: None,
                     online: true,
                     local: false,
+                    log_file: None,
                 })
                 .collect(),
             Some(id),
@@ -462,6 +465,7 @@ fn history_scroll_search_and_zoom_never_type_the_query(cx: &mut TestAppContext) 
                         connection: None,
                         online: true,
                         local: false,
+                        log_file: None,
                     }],
                     Some(1),
                 ),
@@ -524,6 +528,7 @@ fn sftp_rejects_stale_folders_and_paths_do_not_enter_the_shell(cx: &mut TestAppC
                 id: 1,
                 online: true,
                 local: false,
+                log_file: None,
                 connection: Some(Connection {
                     target,
                     identity: None,
@@ -598,6 +603,7 @@ fn transfer_needs_two_open_folders_and_a_fresh_confirmation(cx: &mut TestAppCont
                 id: 1,
                 online: true,
                 local: false,
+                log_file: None,
                 connection: Some(Connection {
                     target: target.clone(),
                     identity: None,
@@ -688,4 +694,79 @@ fn recovery_stops_login_and_report_contains_only_categories(cx: &mut TestAppCont
     cx.simulate_click(connect.center(), Default::default());
     cx.run_until_parked();
     assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn split_pane_and_remote_editor_flow_work_cleanly(cx: &mut TestAppContext) {
+    let (view, mut rx, cx) = form(cx, Library::memory());
+    let target = protocol::Target {
+        host: "srv.example.invalid".into(),
+        port: 22,
+        user: "ops".into(),
+        pin: format!("SHA256:{}", "B".repeat(43)),
+    };
+    let tabs = vec![
+        protocol::Tab {
+            id: 1,
+            online: true,
+            local: false,
+            log_file: None,
+            connection: Some(protocol::Connection {
+                target,
+                identity: None,
+                profile: None,
+                jump: None,
+            }),
+        },
+        protocol::Tab {
+            id: 2,
+            online: true,
+            local: true,
+            log_file: None,
+            connection: None,
+        },
+    ];
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            ui.apply(Update::Layout(tabs.clone(), Some(1)), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            ui.start_split(crate::terminal::SplitAxis::Horizontal, cx);
+            assert_eq!(ui.split_other(), Some(2));
+            assert!(matches!(rx.try_recv(), Ok(Request::Watch(Some(2)))));
+            ui.apply(demo_frame(2), w, cx);
+            assert!(ui.split_frames.contains_key(&2));
+            // Open remote editor, receive content, edit and trigger atomic save.
+            ui.open_remote_editor("/etc/app.conf".into(), w, cx);
+            let Request::ReadFile(1, ticket, path) = rx.try_recv().unwrap() else {
+                panic!("expected ReadFile request");
+            };
+            assert_eq!(path, "/etc/app.conf");
+            ui.apply(
+                Update::FileContent(
+                    1,
+                    ticket,
+                    Ok(protocol::files::TextFile {
+                        path: "/etc/app.conf".into(),
+                        content: "port=8080\n".into(),
+                        mtime: Some(100),
+                    }),
+                ),
+                w,
+                cx,
+            );
+            let ed_text = ui.editor.as_ref().unwrap().text.clone();
+            ed_text.update(cx, |s, cx| s.set_value("port=9090\n", w, cx));
+            ui.save_remote_editor(cx);
+            let Request::WriteFile(1, save_ticket, path, body, mtime) = rx.try_recv().unwrap()
+            else {
+                panic!("expected WriteFile request");
+            };
+            assert_eq!(path, "/etc/app.conf");
+            assert_eq!(body, "port=9090\n");
+            assert_eq!(mtime, Some(100));
+            ui.apply(Update::FileSaved(1, save_ticket, Ok(Some(200))), w, cx);
+            let ed = ui.editor.as_ref().unwrap();
+            assert!(!ed.dirty && ed.saved && ed.mtime == Some(200));
+        });
+    });
 }

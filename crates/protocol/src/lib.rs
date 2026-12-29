@@ -8,7 +8,7 @@ pub mod files;
 pub mod pipe;
 pub mod tunnels;
 
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -93,6 +93,8 @@ pub struct Tab {
     pub online: bool,
     #[serde(default)]
     pub local: bool,
+    #[serde(default)]
+    pub log_file: Option<String>,
 }
 
 impl Tab {
@@ -111,6 +113,7 @@ impl Tab {
 pub enum Request {
     New,
     Select(SessionId),
+    Watch(Option<SessionId>),
     Close(SessionId),
     Demo,
     Local,
@@ -119,7 +122,10 @@ pub enum Request {
     Cancel,
     Key(SessionId, Input),
     View(SessionId, View),
+    ToggleLog(SessionId),
     Browse(SessionId, files::Browse),
+    ReadFile(SessionId, u64, String),
+    WriteFile(SessionId, u64, String, String, Option<u32>),
     Transfer(SessionId, files::Plan, bool),
     CancelTransfer(u64),
     StartTunnel(SessionId, tunnels::Rule),
@@ -154,6 +160,8 @@ pub enum Update {
         files::Side,
         Result<files::Folder, files::Problem>,
     ),
+    FileContent(SessionId, u64, Result<files::TextFile, files::Problem>),
+    FileSaved(SessionId, u64, Result<Option<u32>, files::Problem>),
     Transfers(Vec<files::Transfer>),
     FileError(files::Problem),
     Tunnels(Vec<tunnels::Tunnel>),

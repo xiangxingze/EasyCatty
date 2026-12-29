@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod clipboard;
+mod editor;
 mod files;
 mod hosts;
 mod icons;
@@ -23,7 +24,7 @@ use gpui_component::{
     input::{Input, InputState},
 };
 use protocol::{Failure, Request, Screen, SessionId, Tab, Target, Update};
-use std::io;
+use std::{collections::HashMap, io};
 use tokio::sync::mpsc;
 
 // Preserve layout, authentication and disconnection events in order. The host
@@ -107,6 +108,12 @@ pub(crate) struct EasyCatty {
     tunnels_visible: bool,
     tunnel_error: Option<String>,
     proposed: Option<(SessionId, protocol::files::Plan, bool)>,
+    split: Option<terminal::Split>,
+    pending_split: Option<(terminal::SplitAxis, SessionId)>,
+    split_frames: HashMap<SessionId, Screen>,
+    split_sizes: HashMap<SessionId, protocol::Size>,
+    keyword_highlight: bool,
+    editor: Option<editor::RemoteEditor>,
 }
 
 impl EasyCatty {
@@ -206,6 +213,12 @@ impl EasyCatty {
             tunnels_visible: false,
             tunnel_error: None,
             proposed: None,
+            split: None,
+            pending_split: None,
+            split_frames: HashMap::new(),
+            split_sizes: HashMap::new(),
+            keyword_highlight: true,
+            editor: None,
         }
     }
 
@@ -226,6 +239,11 @@ impl EasyCatty {
         self.tunnels.clear();
         self.tunnels_visible = false;
         self.tunnel_error = None;
+        self.split = None;
+        self.pending_split = None;
+        self.split_frames.clear();
+        self.split_sizes.clear();
+        self.editor = None;
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -239,18 +257,47 @@ impl EasyCatty {
         }
         self.page = match update {
             Update::Layout(tabs, active) => {
+                let same_active = self.active == active && active.is_some();
                 self.selection = None;
                 self.paste = None;
                 self.highlight.clear();
                 self.search.update(cx, |f, cx| f.set_value("", window, cx));
-                self.files = None;
-                self.proposed = None;
+                if !same_active {
+                    self.files = None;
+                    self.proposed = None;
+                    self.editor = None;
+                }
                 self.queue_visible = false;
                 self.tunnels_visible = false;
                 self.tabs = tabs;
                 self.active = active;
                 self.last_size = None;
+                self.split_sizes.clear();
                 self.composition.clear();
+                if let Some((axis, orig)) = self.pending_split.take()
+                    && let Some(new_active) = active
+                    && new_active != orig
+                    && self.tabs.iter().any(|t| t.id == orig)
+                {
+                    self.split = Some(terminal::Split {
+                        axis,
+                        first: orig,
+                        second: new_active,
+                    });
+                    let _ = self.requests.try_send(Request::Watch(Some(orig)));
+                } else if let Some(split) = self.split {
+                    let has_first = self.tabs.iter().any(|t| t.id == split.first);
+                    let has_second = self.tabs.iter().any(|t| t.id == split.second);
+                    let active_in_split =
+                        active == Some(split.first) || active == Some(split.second);
+                    if !has_first || !has_second || !active_in_split {
+                        self.split = None;
+                        self.split_frames.clear();
+                        let _ = self.requests.try_send(Request::Watch(None));
+                    } else if let Some(other) = self.split_other() {
+                        let _ = self.requests.try_send(Request::Watch(Some(other)));
+                    }
+                }
                 self.reveal_active(window);
                 self.sync_tunnel_session();
                 if self.authenticating {
@@ -288,11 +335,20 @@ impl EasyCatty {
                 self.folder_result(id, ticket, side, result, window, cx);
                 return;
             }
+            Update::FileContent(id, ticket, result) => {
+                self.file_content_result(id, ticket, result, window, cx);
+                return;
+            }
+            Update::FileSaved(id, ticket, result) => {
+                self.file_saved_result(id, ticket, result, cx);
+                return;
+            }
             Update::Disconnected(id) => {
                 if self.active == Some(id) {
                     self.paste = None;
                     self.files = None;
                     self.proposed = None;
+                    self.editor = None;
                     self.composition.clear();
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -355,7 +411,13 @@ impl EasyCatty {
                 Page::JumpPassword(jump_target, password)
             }
             Update::Frame(id, screen) => {
+                if self.split.is_some_and(|s| s.first == id || s.second == id) {
+                    self.split_frames.insert(id, screen.clone());
+                }
                 if self.active != Some(id) {
+                    if self.split_other() == Some(id) {
+                        cx.notify();
+                    }
                     return;
                 }
                 if !matches!(self.page, Page::Terminal(_)) {
@@ -552,6 +614,10 @@ impl Render for EasyCatty {
         }
         if self.tunnels_visible && matches!(self.page, Page::Terminal(_)) {
             let panel = self.terminal_tunnels_overlay(cx);
+            return self.shell(window, cx, panel).into_any_element();
+        }
+        if self.editor.is_some() && matches!(self.page, Page::Terminal(_)) {
+            let panel = self.editor_panel(cx);
             return self.shell(window, cx, panel).into_any_element();
         }
         if let Some((id, text)) = &self.paste {

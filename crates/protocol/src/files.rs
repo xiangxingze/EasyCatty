@@ -27,6 +27,13 @@ pub struct Entry {
     pub size: u64,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct TextFile {
+    pub path: String,
+    pub content: String,
+    pub mtime: Option<u32>,
+}
+
 // Never display arbitrary server messages (they can contain paths or secrets).
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -38,6 +45,8 @@ pub enum Problem {
     Unavailable,
     Exists,
     TooMany,
+    TooLarge,
+    Binary,
     Canceled,
     Changed,
     Busy,
@@ -56,6 +65,8 @@ impl Problem {
             Self::Unavailable => "服务器未提供可用的 SFTP 服务。",
             Self::Exists => "目标已存在。",
             Self::TooMany => "目录过大，未显示不完整的列表。",
+            Self::TooLarge => "文件超过 512 KB，请下载后编辑。",
+            Self::Binary => "二进制或非 UTF-8 文件不支持内置编辑。",
             Self::Canceled => "已取消。",
             Self::Changed => "源或目标已变化，请重新核对。",
             Self::Busy => "任务进行中或队列已满，请稍后再试。",

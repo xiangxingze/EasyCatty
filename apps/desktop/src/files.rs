@@ -2,7 +2,7 @@ use super::*;
 use protocol::files::{Browse, Folder, Problem, Side, child};
 use std::path::Path;
 
-pub const HEIGHT: f32 = 280.;
+pub const WIDTH: f32 = 368.;
 
 pub struct Pane {
     path: Entity<InputState>,
@@ -186,15 +186,18 @@ impl EasyCatty {
     pub fn file_panel(&self, cx: &mut Context<Self>) -> Div {
         let panes = self.files.as_ref().unwrap();
         let mut root = div()
+            .w(px(WIDTH))
+            .h_full()
             .flex()
+            .flex_col()
             .flex_shrink_0()
-            .h(px(HEIGHT))
             .gap_2()
             .p_2()
             .bg(rgb(theme::p().chrome))
-            .border_t_1()
+            .border_l_1()
             .border_color(rgb(theme::p().border_subtle));
-        for side in [Side::Local, Side::Remote] {
+        // Companion SFTP sidebar: Remote explorer on top, Local folder below.
+        for side in [Side::Remote, Side::Local] {
             let index = side as usize;
             let pane = &panes[index];
             let up = pane.folder.as_ref().map(|f| parent(side, &f.path));
@@ -206,7 +209,7 @@ impl EasyCatty {
             let mut panel =
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .p_2()
@@ -345,6 +348,10 @@ impl EasyCatty {
                                                 }))
                                         } else {
                                             let name = entry.name.clone();
+                                            let editable = side == Side::Remote
+                                                && entry.size <= editor::MAX_EDIT_BYTES;
+                                            let edit_path = editable
+                                                .then(|| child(Side::Remote, &folder.path, &name));
                                             row.child(
                                                 div()
                                                     .font_family("Consolas")
@@ -352,12 +359,36 @@ impl EasyCatty {
                                                     .text_color(rgb(theme::p().text_dim))
                                                     .child(theme::format_bytes(entry.size)),
                                             )
+                                            .when_some(edit_path, |r, path| {
+                                                r.child(
+                                                    div()
+                                                        .id(("edit-file", i))
+                                                        .px(px(6.))
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(rgba(theme::p().accent_bg))
+                                                        .text_color(rgb(theme::p().accent_text))
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.opacity(0.85))
+                                                        .child("编辑")
+                                                        .on_click(cx.listener(
+                                                            move |ui, _, w, cx| {
+                                                                cx.stop_propagation();
+                                                                ui.open_remote_editor(
+                                                                    path.clone(),
+                                                                    w,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            })
                                             .cursor_pointer()
                                             .child(theme::pill(
                                                 if side == Side::Local {
-                                                    "上传 →"
+                                                    "上传"
                                                 } else {
-                                                    "← 下载"
+                                                    "下载"
                                                 },
                                                 theme::p().info,
                                                 theme::p().info_bg,

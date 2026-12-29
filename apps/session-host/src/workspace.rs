@@ -26,6 +26,7 @@ impl Drop for Session {
 pub struct Workspace {
     sessions: Vec<Session>,
     active: Option<SessionId>,
+    watched: Option<SessionId>,
     next: SessionId,
     transfers: crate::transfer::Queue,
     tunnels: crate::tunnels::Manager,
@@ -55,8 +56,19 @@ impl Workspace {
         present
     }
 
+    pub fn watch(&mut self, id: Option<SessionId>) {
+        self.watched =
+            id.filter(|&w| Some(w) != self.active && self.sessions.iter().any(|s| s.tab.id == w));
+    }
+
     fn current(&self) -> Option<&Session> {
         self.sessions.iter().find(|s| Some(s.tab.id) == self.active)
+    }
+
+    fn watched_session(&self) -> Option<&Session> {
+        self.watched
+            .filter(|&id| Some(id) != self.active)
+            .and_then(|id| self.sessions.iter().find(|s| s.tab.id == id))
     }
 
     fn open(&mut self, connected: Option<(Connection, ssh::Session)>) {
@@ -81,6 +93,7 @@ impl Workspace {
                 connection,
                 online: true,
                 local: false,
+                log_file: None,
             },
             screen,
             transport,
@@ -103,6 +116,7 @@ impl Workspace {
                 connection: None,
                 online: true,
                 local: true,
+                log_file: None,
             },
             screen,
             transport: None,
@@ -114,6 +128,9 @@ impl Workspace {
 
     fn close(&mut self, id: SessionId) {
         self.tunnels.stop_for_session(id);
+        if self.watched == Some(id) {
+            self.watched = None;
+        }
         if let Some(i) = self.sessions.iter().position(|s| s.tab.id == id) {
             self.sessions.remove(i);
             if self.active == Some(id) {
@@ -130,11 +147,20 @@ impl Workspace {
         if matches!(&key,Input::Text(s) if s.len()>16_384) {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        // Resize may target a visible split pane; keyboard input stays strictly on the active tab.
+        if matches!(key, Input::Resize(_)) {
+            if let Some(s) = self
+                .sessions
+                .iter()
+                .find(|s| s.tab.id == id && s.tab.online)
+            {
+                let _ = s.input.send(key).await;
+            }
+            return Ok(());
+        }
         // A late event after a close/switch must never fall through to a sibling.
         if let Some(s) = self.current().filter(|s| s.tab.id == id && s.tab.online) {
-            if !matches!(key, Input::Resize(_)) {
-                s.screen.lock().await.follow();
-            }
+            s.screen.lock().await.follow();
             let _ = s.input.send(key).await;
         }
         Ok(())
@@ -190,6 +216,10 @@ impl Workspace {
                     } else {
                         protocol::send(&mut writer, &Update::Form(None)).await?;
                     }
+                    if let Some(s) = self.watched_session() {
+                        let frame = s.screen.lock().await.snapshot(true).unwrap();
+                        protocol::send(&mut writer, &Update::Frame(s.tab.id, frame)).await?;
+                    }
                     let tunnels = self.tunnels.snapshot();
                     previous_tunnels = tunnels.clone();
                     protocol::send(&mut writer, &Update::Tunnels(tunnels)).await?;
@@ -204,6 +234,12 @@ impl Workspace {
                             }
                         }
                         if let Some(s)=self.current(){
+                            let frame=s.screen.lock().await.snapshot(false);
+                            if let Some(frame)=frame{
+                                protocol::send(&mut writer,&Update::Frame(s.tab.id,frame)).await?;
+                            }
+                        }
+                        if let Some(s)=self.watched_session(){
                             let frame=s.screen.lock().await.snapshot(false);
                             if let Some(frame)=frame{
                                 protocol::send(&mut writer,&Update::Frame(s.tab.id,frame)).await?;
@@ -239,6 +275,19 @@ impl Workspace {
                             s.screen.lock().await.view(action);
                         }
                     }
+                    Request::ToggleLog(id) => {
+                        if let Some(s) = self
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.tab.id == id && (s.tab.connection.is_some() || s.tab.local))
+                        {
+                            let label = s.tab.label().to_owned();
+                            if let Ok(log_file) = s.screen.lock().await.toggle_log(id, &label) {
+                                s.tab.log_file = log_file;
+                                layout = true;
+                            }
+                        }
+                    }
                     Request::Browse(id, req) => {
                         let ticket = req.ticket;
                         let side = req.side;
@@ -264,6 +313,57 @@ impl Workspace {
                                 protocol::files::Problem::Disconnected
                             };
                             protocol::send(&mut writer, &Update::Folder(id, ticket, side, Err(e)))
+                                .await?;
+                        }
+                    }
+                    Request::ReadFile(id, ticket, path) => {
+                        let link = self
+                            .current()
+                            .filter(|s| s.tab.id == id && s.tab.online)
+                            .and_then(|s| s.transport.clone());
+                        if let Some(link) = link
+                            && folders.len() < 8
+                        {
+                            folders.spawn(async move {
+                                Update::FileContent(
+                                    id,
+                                    ticket,
+                                    crate::files::read_remote_text(link, path).await,
+                                )
+                            });
+                        } else {
+                            let e = if folders.len() >= 8 {
+                                protocol::files::Problem::Busy
+                            } else {
+                                protocol::files::Problem::Disconnected
+                            };
+                            protocol::send(&mut writer, &Update::FileContent(id, ticket, Err(e)))
+                                .await?;
+                        }
+                    }
+                    Request::WriteFile(id, ticket, path, content, mtime) => {
+                        let link = self
+                            .current()
+                            .filter(|s| s.tab.id == id && s.tab.online)
+                            .and_then(|s| s.transport.clone());
+                        if let Some(link) = link
+                            && folders.len() < 8
+                        {
+                            folders.spawn(async move {
+                                Update::FileSaved(
+                                    id,
+                                    ticket,
+                                    crate::files::write_remote_text(link, path, content, mtime)
+                                        .await,
+                                )
+                            });
+                        } else {
+                            let e = if folders.len() >= 8 {
+                                protocol::files::Problem::Busy
+                            } else {
+                                protocol::files::Problem::Disconnected
+                            };
+                            protocol::send(&mut writer, &Update::FileSaved(id, ticket, Err(e)))
                                 .await?;
                         }
                     }
@@ -316,13 +416,24 @@ impl Workspace {
                     Request::New => {
                         pending = None;
                         self.active = None;
+                        self.watched = None;
                         layout = true;
                     }
                     Request::Select(id) => {
                         if self.select(id) {
                             pending = None;
+                            if self.watched == Some(id) {
+                                self.watched = None;
+                            }
                         }
                         layout = true;
+                    }
+                    Request::Watch(opt) => {
+                        self.watch(opt);
+                        if let Some(s) = self.watched_session() {
+                            let frame = s.screen.lock().await.snapshot(true).unwrap();
+                            protocol::send(&mut writer, &Update::Frame(s.tab.id, frame)).await?;
+                        }
                     }
                     Request::Close(id) => {
                         if self.transfers.busy(id) {
@@ -486,5 +597,19 @@ mod tests {
         assert_eq!(ws.active, Some(3));
         assert!(!ws.select(menu[0].id));
         assert_eq!(ws.active, Some(3));
+    }
+
+    #[tokio::test]
+    async fn watch_tracks_distinct_secondary_session_and_clears_on_close() {
+        let mut ws = Workspace::default();
+        ws.open(None);
+        ws.open(None);
+        assert_eq!(ws.active, Some(2));
+        ws.watch(Some(2));
+        assert_eq!(ws.watched, None);
+        ws.watch(Some(1));
+        assert_eq!(ws.watched, Some(1));
+        ws.close(1);
+        assert_eq!(ws.watched, None);
     }
 }
