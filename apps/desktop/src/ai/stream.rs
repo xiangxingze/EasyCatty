@@ -1,4 +1,4 @@
-//! WinHTTP reads arbitrary byte boundaries. Only complete turns can produce executable tools.
+//! HTTP chunks may split any byte sequence. Only complete turns can produce executable tools.
 use super::ApiFormat;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

@@ -105,7 +105,7 @@ cargo build --locked -p desktop -p session-host --bins
 - **主机状态**：怎样在不挤占终端空间的前提下，让人及时注意到资源和网络变化？
 - **AI 运维助手**：怎样让用户看清建议命令的目标、执行前的审查步骤和执行结果？
 
-公开源码已包含[主机监控](apps/desktop/src/monitor.rs)和 [AI 助手](apps/desktop/src/ai.rs)。AI 助手和本机性能采集目前仅支持 Windows。
+公开源码已包含[主机监控](apps/desktop/src/monitor.rs)和 [AI 助手](apps/desktop/src/ai.rs)。Windows、macOS 和 Linux 均已接入模型列表、Chat Completions 和 Responses。macOS 和 Linux 的 API Key 仅在本次运行中有效，本机终端仅提供建议；连接 SSH 后可使用工具。本机性能采集仍仅支持 Windows。
 
 ### 开发者入口
 

@@ -26,6 +26,7 @@ chrono = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 session-host = { path = "../session-host" }
+reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["runtime_shaders"] }

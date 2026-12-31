@@ -1700,7 +1700,7 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-// Exercise the actual WinHTTP -> SSE -> tool approval path without a real host, key or model.
+// Exercise the actual HTTP -> SSE -> tool approval path without a real host, key or model.
 fn agent_fixture(turns: usize) -> (String, std::thread::JoinHandle<Vec<serde_json::Value>>) {
     use serde_json::json;
     tool_fixture(
@@ -2862,18 +2862,46 @@ fn host_actions_reuse_only_matching_live_profiles(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn unix_local_chat_does_not_advertise_unavailable_tools(cx: &mut TestAppContext) {
+    let (view, _rx, cx) = form(cx, Library::memory());
+    let (base, mock) = agent_fixture(1);
+    cx.update(|w, cx| {
+        view.update(cx, |ui, cx| {
+            let tab = protocol::Tab {
+                local: true,
+                connection: None,
+                ..ssh_fixture()
+            };
+            ui.apply(Update::Layout(vec![tab], Some(1)), w, cx);
+            ui.apply(demo_frame(1), w, cx);
+            ui.ai.config.base_url = base;
+            ui.ai.config.mode = super::ai::ExecMode::Ask;
+            ui.ai.prompt.update(cx, |s, cx| s.set_value("检查", w, cx));
+            ui.submit_ai_prompt(w, cx);
+        })
+    });
+    cx.run_until_parked();
+    let requests = mock.join().unwrap();
+    assert!(requests[0].get("tools").is_none());
+    let prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(prompt.contains("本机 Shell（仅建议）"));
+}
+
 #[gpui::test]
 fn global_panels_block_terminal_input_and_switch_invalidates_approval(cx: &mut TestAppContext) {
     let (view, mut rx, cx) = form(cx, Library::memory());
-    let tabs: Vec<_> = (1..=2)
-        .map(|id| protocol::Tab {
-            id,
+    let tabs = vec![
+        ssh_fixture(),
+        protocol::Tab {
+            id: 2,
             online: true,
             local: true,
             log_file: None,
             connection: None,
-        })
-        .collect();
+        },
+    ];
     cx.update(|w, cx| {
         view.update(cx, |ui, cx| {
             ui.apply(Update::Layout(tabs.clone(), Some(1)), w, cx);

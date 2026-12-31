@@ -9,7 +9,11 @@ pub(crate) struct Profiles {
     #[serde(skip)]
     pub(super) legacy_key: bool,
     pub(super) entries: Vec<AiConfig>,
+    // Preserve imported Windows blobs, but never treat them as usable keys on Unix.
     keys: BTreeMap<String, Vec<u8>>,
+    #[cfg(unix)]
+    #[serde(skip)]
+    session_keys: BTreeMap<String, zeroize::Zeroizing<String>>,
     pub(crate) mode: ExecMode,
 }
 
@@ -26,8 +30,9 @@ impl Profiles {
         let mut store = if path.try_exists().map_err(|_| read_error)? {
             let data = fs::read(&path).map_err(|_| read_error)?;
             let mut book = serde_json::from_slice::<Self>(&data).map_err(|_| read_error)?;
-            book.legacy_key =
-                dir.join("ai_key.dpapi").exists() && dir.join("ai_config.json").exists();
+            book.legacy_key = cfg!(windows)
+                && dir.join("ai_key.dpapi").exists()
+                && dir.join("ai_config.json").exists();
             book
         } else {
             let mut book = Self::default();
@@ -36,7 +41,7 @@ impl Profiles {
                 let cfg: AiConfig = serde_json::from_slice(&fs::read(old).map_err(|_| read_error)?)
                     .map_err(|_| read_error)?;
                 let key = dir.join("ai_key.dpapi");
-                if key.try_exists().map_err(|_| read_error)? {
+                if cfg!(windows) && key.try_exists().map_err(|_| read_error)? {
                     let bytes = fs::read(key).map_err(|_| read_error)?;
                     let secret = zeroize::Zeroizing::new(vault::open_named("ai-api-key", &bytes)?);
                     book.set_key(&cfg.base_url, &secret)?;
@@ -58,8 +63,22 @@ impl Profiles {
     }
 
     pub(super) fn has_key(&self, url: &str) -> bool {
-        self.keys.contains_key(url)
+        #[cfg(windows)]
+        let keys = &self.keys;
+        #[cfg(unix)]
+        let keys = &self.session_keys;
+        keys.contains_key(url)
     }
+
+    #[cfg(unix)]
+    pub(super) fn key(&self, url: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .session_keys
+            .get(url)
+            .map(|key| key.as_str().to_owned()))
+    }
+
+    #[cfg(windows)]
     pub(super) fn key(&self, url: &str) -> Result<Option<String>, String> {
         self.keys
             .get(url)
@@ -73,12 +92,18 @@ impl Profiles {
         if key.chars().any(char::is_control) {
             return Err("密钥包含无效字符。".into());
         }
-        let bytes = vault::seal_named(&format!("ai-api-key/{url}"), key)?;
-        self.keys.insert(url.to_owned(), bytes);
+        #[cfg(windows)]
+        self.keys.insert(
+            url.to_owned(),
+            vault::seal_named(&format!("ai-api-key/{url}"), key)?,
+        );
+        #[cfg(unix)]
+        self.session_keys
+            .insert(url.to_owned(), zeroize::Zeroizing::new(key.to_owned()));
         Ok(())
     }
 
-    // Commit the selected model and the bound DPAPI blob together. No plaintext temporary file.
+    // Only Windows DPAPI blobs may be persisted alongside the model settings.
     pub(super) fn commit(&mut self, mut next: Self) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("无法定位模型配置，未保存。")?;
         let dir = path.parent().ok_or("无效的模型配置目录。")?;
@@ -119,7 +144,10 @@ impl Profiles {
             next.entries.remove(0);
         }
         if forget_key_only || !next.entries.iter().any(|c| c.base_url == url) {
+            #[cfg(windows)]
             next.keys.remove(&url);
+            #[cfg(unix)]
+            next.session_keys.remove(&url);
         }
         self.commit(next)
     }
@@ -249,7 +277,7 @@ impl EasyCatty {
         let view = cx.weak_entity();
         let label = if !compact {
             format!("已保存 · {}", entries.len())
-        } else if self.ai.online_ready() {
+        } else if self.ai.online_ready() || !entries.is_empty() {
             self.ai.config.model.clone()
         } else {
             "选择模型".to_owned()
@@ -379,10 +407,12 @@ impl EasyCatty {
 
 #[cfg(test)]
 mod tests {
-    use super::{AiConfig, ApiFormat, ExecMode, Profiles, fs, vault};
+    use super::{AiConfig, ApiFormat, Profiles, fs};
 
+    #[cfg(windows)]
     #[test]
     fn profiles_migrate_the_legacy_key_and_scope_credentials_by_exact_address() {
+        use super::{ExecMode, vault};
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let cfg = AiConfig {
@@ -449,6 +479,51 @@ mod tests {
         let empty = Profiles::load(dir.to_owned()).unwrap();
         assert!(empty.keys.is_empty() && empty.entries.is_empty());
         assert_eq!(empty.current().mode, ExecMode::Manual);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_keys_follow_the_exact_address_and_never_reach_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AiConfig::default();
+        let other = AiConfig {
+            base_url: format!("{}/other", cfg.base_url),
+            ..cfg.clone()
+        };
+        let same = AiConfig {
+            format: ApiFormat::Responses,
+            ..cfg.clone()
+        };
+        let legacy_key = dir.path().join("ai_key.dpapi");
+        fs::write(&legacy_key, b"windows-blob").unwrap();
+        fs::write(
+            dir.path().join("ai_config.json"),
+            serde_json::to_vec(&cfg).unwrap(),
+        )
+        .unwrap();
+        let mut profiles = Profiles::load(dir.path().to_owned()).unwrap();
+        assert!(!profiles.has_key(&cfg.base_url));
+        profiles.save(cfg.clone(), "fixture-secret").unwrap();
+        profiles.save(same.clone(), "").unwrap();
+        assert!(profiles.save(other.clone(), "").is_err());
+        assert_eq!(profiles.key(&other.base_url).unwrap(), None);
+        assert_eq!(
+            profiles.key(&same.base_url).unwrap().as_deref(),
+            Some("fixture-secret")
+        );
+        let json = fs::read_to_string(dir.path().join("ai_profiles.json")).unwrap();
+        assert!(!json.contains("fixture-secret") && !json.contains("session_keys"));
+        assert_eq!(fs::read(legacy_key).unwrap(), b"windows-blob");
+        let reopened = Profiles::load(dir.path().to_owned()).unwrap();
+        assert_eq!(reopened.current(), same);
+        assert!(!reopened.has_key(&cfg.base_url));
+        profiles.remove_current(false).unwrap();
+        assert!(profiles.has_key(&cfg.base_url));
+        profiles.remove_current(true).unwrap();
+        assert_eq!(profiles.key(&cfg.base_url).unwrap(), None);
+        profiles.save(cfg.clone(), "replacement").unwrap();
+        profiles.remove_current(false).unwrap();
+        assert!(!profiles.has_key(&cfg.base_url));
     }
 
     #[test]

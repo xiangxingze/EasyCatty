@@ -93,7 +93,7 @@ Try the split view and file sidebar at 150% display scaling. Can you read the fu
 
 [Report a bug](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) · [Suggest a change](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml) · [Pick a first task](../CONTRIBUTING.md#first-task) · [Help maintain a module](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)
 
-We're exploring how to find the right host among many tabs, surface host metrics without crowding the terminal and make AI-suggested commands easy to review. The repository includes [host monitoring](../apps/desktop/src/monitor.rs) and the [AI assistant](../apps/desktop/src/ai.rs). The assistant and local performance counters currently require Windows.
+We're exploring how to find the right host among many tabs, surface host metrics without crowding the terminal and make AI-suggested commands easy to review. The repository includes [host monitoring](../apps/desktop/src/monitor.rs) and the [AI assistant](../apps/desktop/src/ai.rs). The source includes model discovery, Chat Completions and Responses for Windows, macOS and Linux. On macOS and Linux, API keys stay in memory until exit and the assistant offers suggestions only in local terminals. Tools are available in SSH sessions. Local performance counters still require Windows.
 
 The [GPUI desktop](../apps/desktop/src) and [session host](../apps/session-host/src) communicate through [local named pipes](../crates/protocol/src/pipe.rs). To test 20 desktop replacements offline, run `cargo test --locked -p session-host --test reattach`. See the [contribution guide](../CONTRIBUTING.md#checks) for more checks. Redact all identifying information before posting examples.
 

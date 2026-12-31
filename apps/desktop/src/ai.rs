@@ -24,6 +24,7 @@ use tools::{Access, Action, Change, FilePhase, Undo};
 
 const MAX_TOOL_ROUNDS: u8 = 6;
 const MAX_HISTORY_BYTES: usize = 128 * 1024;
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const TOOL_OUTPUT_MODEL_LIMIT: usize = 8 * 1024;
 const TOOL_OUTPUT_UI_LIMIT: usize = 4 * 1024;
 pub const MIN_WIDTH: f32 = 320.;
@@ -297,8 +298,11 @@ pub struct AiState {
 }
 
 fn is_local_endpoint(url: &str) -> bool {
-    parse_endpoint(url)
-        .is_ok_and(|(_, host, _, _)| matches!(host.as_str(), "localhost" | "127.0.0.1"))
+    parse_endpoint(url).is_ok_and(|(_, host, _, _)| is_local_host(&host))
+}
+
+fn is_local_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
 }
 
 fn truncate_bytes(text: &str, max_bytes: usize) -> String {
@@ -949,6 +953,7 @@ fn call_openai_agent_turn(
         config.format.route(),
         api_key,
         Some(&payload),
+        updates,
         |chunk| {
             if updates.is_some_and(|tx| tx.is_closed()) {
                 return Err("已停止。".into());
@@ -984,7 +989,7 @@ fn call_openai_agent_turn(
 
 fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
     let mut body = Vec::new();
-    request_http(base_url, "/models", key, None, |chunk| {
+    request_http(base_url, "/models", key, None, None, |chunk| {
         body.extend_from_slice(chunk);
         Ok(false)
     })?;
@@ -1007,15 +1012,106 @@ fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>, String>
     Ok(models)
 }
 
+fn check_http_status(status: u32, route: &str) -> Result<(), String> {
+    let hint = match status {
+        200..=299 => return Ok(()),
+        401 | 403 => "请检查 API Key 和访问权限",
+        404 | 405 if route == "/models" => "该地址未提供模型列表，可手填模型 ID",
+        404 | 405 => "请检查接口地址、协议和模型 ID",
+        300..=399 => "请填写重定向后的最终接口地址",
+        429 => "请求受限，请检查额度或稍后重试",
+        _ => "请检查服务、模型和协议设置",
+    };
+    Err(format!("{route} · HTTP {status}，{hint}。"))
+}
+
 #[cfg(unix)]
 fn request_http(
-    _: &str,
-    _: &str,
-    _: Option<&str>,
-    _: Option<&serde_json::Value>,
-    _: impl FnMut(&[u8]) -> Result<bool, String>,
+    base_url: &str,
+    route: &str,
+    api_key: Option<&str>,
+    payload: Option<&serde_json::Value>,
+    updates: Option<&async_channel::Sender<String>>,
+    mut read_chunk: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
-    Err("当前版本的 AI 助手仅支持 Windows。".into())
+    use std::time::Duration;
+
+    let (secure, host, port, prefix) = parse_endpoint(base_url)?;
+    let scheme = if secure { "https" } else { "http" };
+    let url = format!("{scheme}://{host}:{port}{prefix}{route}");
+    if api_key.is_some_and(|key| key.chars().any(char::is_control)) {
+        return Err("密钥包含无效字符。".into());
+    }
+
+    // GPUI runs model requests on its background executor, outside the session runtime.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "无法初始化模型网络服务。")?;
+    let send = async {
+        let mut builder = reqwest::Client::builder()
+            .user_agent("EasyCatty/2.0")
+            .redirect_policy(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60));
+        if is_local_host(&host) {
+            builder = builder.no_proxy();
+        }
+        let client = builder
+            .build()
+            .map_err(|_| "无法初始化模型连接，请检查系统证书。")?;
+        let mut request = match payload {
+            Some(value) => client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(value).map_err(|_| "构造请求失败。")?),
+            None => client.get(url),
+        };
+        if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
+            request = request.bearer_auth(key);
+        }
+        let mut response = request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                "等待模型响应超时。"
+            } else if e.is_builder() {
+                "模型接口地址或请求头无效。"
+            } else {
+                "无法连接模型服务，请检查接口地址、网络、代理或系统证书。"
+            }
+        })?;
+        check_http_status(response.status().as_u16().into(), route)?;
+        let mut received = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|e| {
+            if e.is_timeout() {
+                "模型响应读取超时。"
+            } else {
+                "模型响应读取中断。"
+            }
+        })? {
+            received += chunk.len();
+            if received > MAX_RESPONSE_BYTES {
+                return Err("模型响应超过 2 MiB。".into());
+            }
+            if read_chunk(&chunk)? {
+                break;
+            }
+        }
+        Ok(())
+    };
+    let result = rt.block_on(async {
+        let Some(tx) = updates else {
+            return send.await;
+        };
+        // Stop without waiting for response headers or another stream event.
+        tokio::select! {
+            biased;
+            _ = tx.closed() => Err("已停止。".into()),
+            result = send => result,
+        }
+    });
+    // A pending blocking DNS lookup must not hold the GPUI worker after cancellation.
+    rt.shutdown_background();
+    result
 }
 
 #[cfg(windows)]
@@ -1024,6 +1120,7 @@ fn request_http(
     route: &str,
     api_key: Option<&str>,
     payload: Option<&serde_json::Value>,
+    _: Option<&async_channel::Sender<String>>,
     mut read_chunk: impl FnMut(&[u8]) -> Result<bool, String>,
 ) -> Result<(), String> {
     let (secure, host, port, prefix) = parse_endpoint(base_url)?;
@@ -1114,17 +1211,7 @@ fn request_http(
             &mut status_len,
             ptr::null_mut(),
         );
-        if !(200..300).contains(&status) {
-            let hint = match status {
-                401 | 403 => "请检查 API Key 和访问权限",
-                404 | 405 if route == "/models" => "该地址未提供模型列表，可手填模型 ID",
-                404 | 405 => "请检查接口地址、协议和模型 ID",
-                300..=399 => "请填写重定向后的最终接口地址",
-                429 => "请求受限，请检查额度或稍后重试",
-                _ => "请检查服务、模型和协议设置",
-            };
-            return Err(format!("{path} · HTTP {status}，{hint}。"));
-        }
+        check_http_status(status, route)?;
         let mut received = 0;
         let mut chunk = [0u8; 8192];
         loop {
@@ -1148,7 +1235,7 @@ fn request_http(
                 break;
             }
             received += read as usize;
-            if received > 2 * 1024 * 1024 {
+            if received > MAX_RESPONSE_BYTES {
                 return Err("模型响应超过 2 MiB。".into());
             }
             if read_chunk(&chunk[..read as usize])? {
@@ -1159,11 +1246,16 @@ fn request_http(
     }
 }
 
-fn agent_system_prompt(target_label: &str, is_windows_local: bool, mode: ExecMode) -> String {
-    let shell_env = if is_windows_local {
-        "Windows 本机 PowerShell（无交互子进程）"
-    } else {
+fn agent_system_prompt(local: bool, mode: ExecMode) -> String {
+    let target_label = if local { "本机" } else { "SSH 会话" };
+    let shell_env = if !local {
         "远端 SSH Linux/Unix Shell（独立 exec 通道）"
+    } else if cfg!(windows) {
+        "Windows 本机 PowerShell（无交互子进程）"
+    } else if cfg!(target_os = "macos") {
+        "macOS 本机 Shell（仅建议）"
+    } else {
+        "Linux 本机 Shell（仅建议）"
     };
     let mode_rule = match mode {
         ExecMode::Manual => {
@@ -1211,8 +1303,20 @@ impl EasyCatty {
         cx.notify();
     }
 
+    fn local_suggestions_only(&self) -> bool {
+        cfg!(unix) && self.current().is_some_and(|tab| tab.local)
+    }
+
+    fn effective_ai_mode(&self) -> ExecMode {
+        if self.local_suggestions_only() {
+            ExecMode::Manual
+        } else {
+            self.ai.config.mode
+        }
+    }
+
     fn set_ai_mode(&mut self, mode: ExecMode, cx: &mut Context<Self>) {
-        if self.ai.config.mode == mode || self.ai.pending() {
+        if self.ai.config.mode == mode || self.ai.pending() || self.local_suggestions_only() {
             return;
         }
         if mode == ExecMode::Automatic {
@@ -1332,7 +1436,11 @@ impl EasyCatty {
             return;
         }
         self.finish_profile_change(window, cx, !key.is_empty());
-        self.ai.notice = Some("模型接口已保存。".into());
+        self.ai.notice = Some(if cfg!(unix) && self.ai.has_key {
+            "接口已保存，密钥仅本次运行有效。".into()
+        } else {
+            "模型接口已保存。".into()
+        });
         cx.notify();
     }
 
@@ -1512,11 +1620,7 @@ impl EasyCatty {
         self.ai.preview = None;
         self.ai.items.push(AgentItem::User(text));
         self.ai.scroll.scroll_to_bottom();
-        let sys = agent_system_prompt(
-            if local { "本机" } else { "SSH 会话" },
-            local,
-            self.ai.config.mode,
-        );
+        let sys = agent_system_prompt(local, self.effective_ai_mode());
         let system = serde_json::json!({"role":"system","content":sys});
         if self.ai.llm_history.is_empty() {
             self.ai.llm_history.push(system);
@@ -1597,23 +1701,24 @@ impl EasyCatty {
             Ok(key) if key.is_some() || is_local_endpoint(&self.ai.config.base_url) => key,
             _ => {
                 self.stop_ai_run(cx);
-                self.ai.error = Some("无法读取已保存的密钥，请在模型设置中重新输入。".into());
+                self.ai.error = Some("请在模型设置中重新输入该地址的 API Key。".into());
                 return;
             }
         };
         let run_id = self.ai.run_id;
         let config = self.ai.config.clone();
         let mut messages = self.ai.llm_history.clone();
-        let access = if config.mode == ExecMode::Manual || self.ai.rounds >= MAX_TOOL_ROUNDS {
-            Access::None
-        } else if self
-            .current()
-            .is_some_and(|t| !t.local && t.connection.is_some())
-        {
-            Access::Remote
-        } else {
-            Access::Local
-        };
+        let access =
+            if self.effective_ai_mode() == ExecMode::Manual || self.ai.rounds >= MAX_TOOL_ROUNDS {
+                Access::None
+            } else if self
+                .current()
+                .is_some_and(|t| !t.local && t.connection.is_some())
+            {
+                Access::Remote
+            } else {
+                Access::Local
+            };
         if self.ai.rounds == MAX_TOOL_ROUNDS {
             let system = messages[0]["content"].as_str().unwrap_or_default();
             messages[0]["content"] = format!("{system} 已达到工具调用上限，请根据现有结果总结进展、未知项和下一步建议，不再调用工具。").into();
@@ -1731,7 +1836,7 @@ impl EasyCatty {
             });
         }
 
-        if !turn.tool_calls.is_empty() && self.ai.config.mode != ExecMode::Manual {
+        if !turn.tool_calls.is_empty() && self.effective_ai_mode() != ExecMode::Manual {
             self.ai.batch_size = turn.tool_calls.len();
             for tc in turn.tool_calls {
                 self.queue_action(Some(tc.id), tc.action, tc.reason, cx);
@@ -1754,7 +1859,7 @@ impl EasyCatty {
                 self.ai.scroll.scroll_to_item(index);
             }
             self.ai.busy = false;
-            if self.ai.config.mode == ExecMode::Automatic
+            if self.effective_ai_mode() == ExecMode::Automatic
                 && next.tool_call_id.is_some()
                 && next.action.can_auto_run()
             {
@@ -1772,7 +1877,8 @@ impl EasyCatty {
         if self.ai.busy
             || self.ai.running.is_some()
             || self.ai.queue.first()?.card_id != card_id
-            || (self.ai.config.mode == ExecMode::Manual && self.ai.queue[0].tool_call_id.is_some())
+            || (self.effective_ai_mode() == ExecMode::Manual
+                && self.ai.queue[0].tool_call_id.is_some())
         {
             return None;
         }
@@ -1812,7 +1918,7 @@ impl EasyCatty {
     }
 
     fn review_suggestion(&mut self, command: String, cx: &mut Context<Self>) {
-        if self.ai.config.mode == ExecMode::Manual
+        if self.effective_ai_mode() == ExecMode::Manual
             || self.ai.pending()
             || self.agent_session().is_none()
             || command.trim().is_empty()
@@ -1987,9 +2093,6 @@ impl EasyCatty {
 
     #[inline(never)]
     pub fn model_settings(&self, cx: &mut Context<Self>) -> Div {
-        if cfg!(unix) {
-            return div().p_4().child("当前版本的 AI 助手仅支持 Windows。");
-        }
         let p = theme::p();
         let dirty = self.ai.model_dirty(cx);
         let entered = !self.ai.api_key.read(cx).value().is_empty();
@@ -2031,9 +2134,15 @@ impl EasyCatty {
                 "同地址模型共用此密钥"
             }
         } else if self.ai.profiles.has_key(address.trim()) {
-            "同地址密钥已加密保存，留空不更换"
+            if cfg!(unix) {
+                "本次运行已填写，留空不更换"
+            } else {
+                "同地址密钥已加密保存，留空不更换"
+            }
         } else if is_local_endpoint(&address) {
             "本机模型可留空"
+        } else if cfg!(unix) {
+            "请输入该地址的密钥"
         } else {
             "不同地址不会共用密钥"
         };
@@ -2232,6 +2341,8 @@ impl EasyCatty {
                         .text_color(rgb(p.text_muted))
                         .child(if self.ai.pending() {
                             "本轮结束后可保存或切换。"
+                        } else if cfg!(unix) {
+                            "密钥仅保留在内存中，重启后需重新输入。"
                         } else {
                             "密钥仅在本机加密保存。"
                         }),
@@ -2280,11 +2391,20 @@ impl EasyCatty {
                         .on_click(cx.listener(|ui, _, w, cx| ui.save_ai_settings(w, cx))),
                 ),
         );
+        let local_only = self.local_suggestions_only();
+        let permission_hint = if local_only {
+            "本机终端仅提供建议，连接 SSH 后可切换"
+        } else if self.ai.pending() {
+            "本轮结束后可切换"
+        } else {
+            "选择后立即生效"
+        };
         let mut choices = div().flex().gap_3();
         for mode in ExecMode::OPTIONS {
-            let disabled =
-                self.ai.pending() || (mode == ExecMode::Automatic && self.live_id().is_none());
-            let active = self.ai.config.mode == mode;
+            let disabled = local_only
+                || self.ai.pending()
+                || (mode == ExecMode::Automatic && self.live_id().is_none());
+            let active = self.effective_ai_mode() == mode;
             choices = choices.child(
                 div()
                     .id(("mode", mode as usize))
@@ -2345,7 +2465,7 @@ impl EasyCatty {
         div().flex().flex_col().gap_4()
             .child(connection)
             .child(card().child(heading("terminal", "工具执行权限")
-                .child(div().text_size(px(12.)).text_color(rgb(p.text_dim)).child(if self.ai.pending() { "本轮结束后可切换" } else { "选择后立即生效" })))
+                .child(div().text_size(px(12.)).text_color(rgb(p.text_dim)).child(permission_hint)))
                 .child(choices))
             .child(card().gap_2().child(heading("shield", "数据与会话"))
                 .child(div().text_size(px(13.)).line_height(px(21.)).text_color(rgb(p.text_muted))
@@ -2428,7 +2548,7 @@ impl EasyCatty {
                                 }
                             })),
                     )
-                    .when(self.ai.config.mode != ExecMode::Manual, |row| {
+                    .when(self.effective_ai_mode() != ExecMode::Manual, |row| {
                         row.child(
                             Button::new(SharedString::from(format!("{key_prefix}-run")))
                                 .debug_selector(|| format!("{key_prefix}-run"))
@@ -3067,7 +3187,7 @@ impl EasyCatty {
         let p = theme::p();
         let pending = self.ai.pending();
         let ready = self.ai.online_ready();
-        let mode = self.ai.config.mode;
+        let mode = self.effective_ai_mode();
         let view = cx.weak_entity();
         let empty = self.ai.picture.is_none() && self.ai.prompt.read(cx).value().trim().is_empty();
         let mut footer = div()
@@ -3175,7 +3295,7 @@ impl EasyCatty {
                     .ghost()
                     .flex_shrink_0()
                     .debug_selector(|| "ai-mode".into())
-                    .disabled(pending)
+                    .disabled(pending || self.local_suggestions_only())
                     .text_color(rgb(p.text_muted))
                     .child(icons::icon(
                         mode.icon(),
@@ -3254,6 +3374,8 @@ impl EasyCatty {
                     .icon(icons::glyph("arrow-up"))
                     .tooltip(if empty {
                         "输入问题或添加图片后发送"
+                    } else if !ready && !self.ai.profiles.entries.is_empty() {
+                        "填写当前接口的 API Key，草稿会保留"
                     } else if !ready {
                         "先配置模型，草稿会保留"
                     } else if self.ai.preview.is_some() {
@@ -3267,14 +3389,6 @@ impl EasyCatty {
     }
 
     pub fn ai_drawer(&self, width: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        if cfg!(unix) {
-            return div()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .child(self.ai_header(cx))
-                .child(div().p_4().child("当前版本的 AI 助手仅支持 Windows。"));
-        }
         let p = theme::p();
         let divider = div()
             .id("ai-divider")
@@ -3559,9 +3673,8 @@ rm -rf /var/tmp/cache
         assert!(!trim_history(&mut messages, &mut checkpoint).unwrap());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn winhttp_delivers_responses_text_before_completion_and_honors_stop() {
+    fn http_delivers_responses_text_before_completion_and_honors_stop() {
         use super::*;
         use std::{
             io::{BufRead, BufReader, Read, Write},
@@ -3594,6 +3707,7 @@ rm -rf /var/tmp/cache
             let last = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"text\":\"迟到的结果\"}]}]}}\n\n";
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}",first.len()+last.len()).unwrap();
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            #[cfg(windows)]
             socket.write_all(last.as_bytes()).unwrap();
         });
         let (tx, rx) = async_channel::unbounded();
@@ -3602,8 +3716,50 @@ rm -rf /var/tmp/cache
         });
         assert_eq!(rx.recv_blocking().unwrap(), "第一段");
         rx.close();
+        #[cfg(windows)]
         resume.send(()).unwrap();
         assert_eq!(worker.join().unwrap().unwrap_err(), "已停止。");
+        // On Unix the worker must finish even while the server withholds the next event.
+        #[cfg(unix)]
+        resume.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn model_http_rejects_redirects_errors_and_oversized_responses() {
+        use super::*;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                (
+                    "307 Temporary Redirect\r\nLocation: /other",
+                    "private".to_owned(),
+                ),
+                ("401 Unauthorized", "private".to_owned()),
+                ("200 OK", " ".repeat(MAX_RESPONSE_BYTES + 1)),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                assert!(lines.next().unwrap().starts_with("GET /v1/models "));
+                for _ in lines.take_while(|line| !line.is_empty()) {}
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        for expected in ["HTTP 307", "HTTP 401", "超过 2 MiB"] {
+            let error = list_models(&base, Some("fixture-key")).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("private") && !error.contains("fixture-key"));
+        }
         server.join().unwrap();
     }
 
