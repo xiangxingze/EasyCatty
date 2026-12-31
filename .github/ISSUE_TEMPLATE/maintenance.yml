@@ -1,0 +1,19 @@
+name: 参与维护 · Get involved
+description: 认领一件小事，或介绍想长期跟进的模块。
+title: "[Maintenance] "
+body:
+  - type: input
+    id: area
+    attributes:
+      label: 感兴趣的方向 / Area of interest
+      placeholder: 文档、界面、会话管理、文件传输、Windows 兼容性……
+    validations:
+      required: true
+  - type: textarea
+    id: first-task
+    attributes:
+      label: 准备从哪件事开始？ / First task
+      description: 可以关联已有 Issue 或 PR。这里是公开讨论区，不必留下邮箱、联系方式或真实主机信息。
+      placeholder: 我想先复测文件同名时取消传输的行为，整理一份回归清单。
+    validations:
+      required: true

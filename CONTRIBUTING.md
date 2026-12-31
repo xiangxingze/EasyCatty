@@ -2,7 +2,7 @@
 
 欢迎试用、写文档、复现问题、审查代码或长期维护一个模块。**第一次贡献不必是代码。** 一份能让另一台 Windows 电脑复现问题的报告，同样有用。
 
-[查看现有问题](https://github.com/xiangxingze/EasyCatty/issues) · [新建 Issue](https://github.com/xiangxingze/EasyCatty/issues/new) · [查看待审查的 PR](https://github.com/xiangxingze/EasyCatty/pulls) · [返回首页](README.md)
+[查看现有问题](https://github.com/xiangxingze/EasyCatty/issues) · [新建 Issue](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [查看待审查的 PR](https://github.com/xiangxingze/EasyCatty/pulls) · [返回首页](README.md)
 
 <a name="first-task"></a>
 
@@ -17,21 +17,12 @@
 | 补一个桌面回归测试 | 读 [GPUI 测试](apps/desktop/src/ui_tests.rs)，尝试在多行粘贴预览期间切换分屏。 | 用不同标记区分两个会话，断言取消预览后两端都没有收到内容；若已有覆盖，说明对应测试即可。 |
 | 检查会话隔离 | 从 [10 路回环测试](apps/session-host/tests/workspace.rs) 入手，新增关闭一个标签后切换到其他标签的用例。 | 一条会话结束后，确认其余会话仍能收发各自的标记。不要把连接数本身当成正确性证明。 |
 
-## 报告问题
+## 报告问题或提出建议
 
-在 [Issues](https://github.com/xiangxingze/EasyCatty/issues) 搜索相同现象。已有报告时，优先补充不同环境的复测结果。新报告可以直接复制下面的格式：
+先在 [Issues](https://github.com/xiangxingze/EasyCatty/issues) 搜索相同现象。已有报告时，优先补充不同环境的复测结果。
 
-```text
-标题：[文件侧栏] 150% 缩放时，缩窄窗口后看不到目标路径
-环境：Windows 版本、显示缩放、窗口尺寸、版本或 git rev-parse --short HEAD
-准备：会话数量、分屏方式、测试文件类型（使用虚构名称）
-步骤：1. …  2. …  3. …
-预期：
-实际：
-复现频率：例如 3/5；是否影响原连接或原文件
-```
-
-这是格式示例，不代表已确认的缺陷。反馈交互建议时，可以改写成「我想完成什么 → 目前必须怎么做 → 哪一步可以省掉」。
+- [提交问题](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml)：把「文件侧栏显示不全」写成「150% 缩放，左右分屏后打开文件侧栏，目标路径被截断」。这是描述示例，不是已确认的缺陷。
+- [提出建议](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml)：写清楚想完成什么、目前怎么做、哪一步希望省掉。可以附手绘草图。
 
 **发出前请检查附件。** 用虚构主机和测试文件复现，遮住地址、账号、指纹、本地路径和终端内容。不要上传密码、私钥、令牌、主机库、原始日志或完整配置文件。
 
@@ -81,7 +72,7 @@ cargo test --locked -p session-host --test workspace
 
 ## 想长期维护一个方向？
 
-从复测一条 Issue 或审查一个 PR 开始。也可以[新建维护意向](https://github.com/xiangxingze/EasyCatty/issues/new?title=%5BMaintenance%5D%20)，写明你愿意跟进的模块、可测试的 Windows 环境，以及准备先解决的一个问题。例如：
+从复测一条 Issue 或审查一个 PR 开始。也可以[新建维护意向](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)，写明你愿意跟进的模块、可测试的 Windows 环境，以及准备先解决的一个问题。例如：
 
 > 我想跟进文件传输。可以在 Windows 11 上复测上传和下载，先补一个回归用例：遇到同名文件时点取消，源文件和目标文件都应保持不变。
 

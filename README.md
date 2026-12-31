@@ -1,10 +1,10 @@
-# EasyCatty
+<a name="easycatty"></a>
 
-**关掉窗口，留住 SSH 会话。** EasyCatty 是一款用 Rust 和 GPUI 编写的 Windows SSH 客户端。关闭窗口时选择保留会话，连接就由本机后台进程继续维持。从系统托盘接回原来的 Shell，就能接着看日志、改配置、传文件。
+![EasyCatty · 关掉窗口，留住 SSH 会话。流程示意：窗口关闭前与托盘接回后，Bash 的进程号相同。](docs/session-flow.png)
 
-*Local-first SSH client for Windows. Close the window, keep the session, and pick up where you left off.*
+[从源码试用](#quick-start) · [300 条连接实测](#ssh-300) · [参与开发](CONTRIBUTING.md#first-task) · [反馈与建议](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [English](docs/README.en.md)
 
-[从源码试用](#quick-start) · [300 条连接实测](#ssh-300) · [参与开发与维护](CONTRIBUTING.md) · [反馈问题](https://github.com/xiangxingze/EasyCatty/issues/new)
+**EasyCatty 是一款本地优先的 Windows SSH 客户端。** 关闭窗口时选择保留会话，稍后从系统托盘接回原来的 Shell，继续看日志、改配置、传文件。界面使用 Rust 和 GPUI 编写，连接由独立的后台进程管理。
 
 ## 一个窗口，从登录到传文件
 
@@ -66,13 +66,14 @@ cargo build --locked -p desktop -p session-host --bins
 
 ## 一起维护 EasyCatty
 
-如果你每天都用终端，欢迎从一个让你停下来找按钮的瞬间开始。告诉我们你当时想做什么、点了哪里、期待看到什么，不必先学 Rust。
+不用先学 Rust。告诉我们哪个操作让你停下来找按钮，或在另一台电脑上复现一个问题，就能帮到项目。
 
-- **体验与文档**：用不同的 Windows 缩放比例试一次分屏和文件侧栏，或把过时的操作步骤改成当前按钮名称。
-- **Rust / GPUI**：帮忙检查分屏切换时的输入焦点、中文输入法和多行粘贴预览。
-- **连接与传输**：为会话接回、同名文件处理或传输中断补一个回归测试。
-
-[挑一个有验收标准的小任务](CONTRIBUTING.md#first-task) · [查看已有 Issues](https://github.com/xiangxingze/EasyCatty/issues) · [参与长期维护](CONTRIBUTING.md#maintain)
+| 我想…… | 从这里开始 |
+| --- | --- |
+| 反馈一个能复现的问题 | [提交问题](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml)，说明操作步骤、预期和实际结果。 |
+| 让一项操作更顺手 | [提个建议](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml)，举一个日常使用的例子。 |
+| 做第一次贡献 | [挑个小任务](CONTRIBUTING.md#first-task)，或[帮忙复测已有问题](https://github.com/xiangxingze/EasyCatty/issues)。 |
+| 持续跟进一个模块 | [介绍想维护的方向](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)，从一次复测、代码审查或文档修订开始。 |
 
 ## 文档与验证记录
 

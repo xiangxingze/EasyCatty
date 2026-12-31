@@ -1,0 +1,19 @@
+name: 功能与体验建议 · Feature request
+description: 说说使用场景、卡住的步骤和希望看到的变化。
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: 想完成什么？ / What are you trying to do?
+      placeholder: 例如：对照两台服务器的日志时，我需要反复切换同名标签。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 如何判断它更好用了？ / What should change?
+      description: 说说希望省掉哪一步或避免哪种错误。可以附草图，请勿使用真实主机信息。
+    validations:
+      required: true

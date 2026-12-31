@@ -1,0 +1,29 @@
+name: 报告问题 · Bug report
+description: 复现一个异常行为，说明预期和实际结果。
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 这里的内容会公开。请使用虚构数据，勿提交密码、密钥、主机地址、原始日志或未脱敏截图。 / Public issue — redact private data.
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      placeholder: Windows 11 · 150% · EasyCatty 版本或提交号
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从启动程序或打开会话开始，写出能触发问题的最少步骤。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 / Expected vs. actual
+      description: 如果涉及传输或断线，请说明原文件或会话是否受到影响。
+    validations:
+      required: true
