@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod shortcuts;
+
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -385,6 +387,8 @@ fn install_or_upgrade(
 
     if register {
         register_uninstall(install_dir)?;
+        shortcuts::sync(install_dir, true)
+            .map_err(|e| Error::Message(format!("程序文件已安装，但未能创建全部快捷方式：{e}")))?;
     }
     Ok(backup)
 }
@@ -392,6 +396,9 @@ fn install_or_upgrade(
 fn uninstall(install_dir: &Path, register: bool) -> Result<(), Error> {
     if has_active_process(install_dir)? {
         return Err(Error::Deferred);
+    }
+    if register {
+        shortcuts::sync(install_dir, false)?;
     }
     for name in ALL_FILES {
         let path = install_dir.join(name);
@@ -472,12 +479,18 @@ fn register_uninstall(install_dir: &Path) -> io::Result<()> {
     }
     let result = (|| {
         let uninstall_cmd = format!(
-            "\"{}\" --uninstall",
-            install_dir.join("uninstall.exe").display()
+            "\"{}\" --uninstall --dir \"{}\" --register",
+            install_dir.join("uninstall.exe").display(),
+            install_dir.display()
         );
         reg_set_sz(key, "DisplayName", APP_NAME)?;
         reg_set_sz(key, "DisplayVersion", VERSION)?;
         reg_set_sz(key, "Publisher", APP_NAME)?;
+        reg_set_sz(
+            key,
+            "DisplayIcon",
+            &install_dir.join(BINARIES[0]).display().to_string(),
+        )?;
         reg_set_sz(key, "InstallLocation", &install_dir.display().to_string())?;
         reg_set_sz(key, "UninstallString", &uninstall_cmd)?;
         reg_set_dword(key, "NoModify", 1)?;
@@ -605,10 +618,15 @@ fn run() -> Result<Outcome, Error> {
         None,
     )?;
     let mut msg = format!(
-        "EasyCatty {VERSION} {}完成。\n安装目录：{}\n请启动目录中的 session-host.exe 或 desktop.exe。",
+        "EasyCatty {VERSION} {}完成。\n安装目录：{}",
         if upgrading { "升级" } else { "安装" },
         opts.dir.display()
     );
+    msg.push_str(if opts.register {
+        "\n可从桌面快捷方式启动，或在开始菜单搜索 EasyCatty。"
+    } else {
+        "\n请运行安装目录中的 session-host.exe。"
+    });
     if let Some(bak) = backup {
         msg.push_str(&format!("\n升级前已备份主机库：{}", bak.display()));
     }

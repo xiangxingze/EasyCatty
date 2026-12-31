@@ -83,7 +83,7 @@ async fn supervise(mut desktop: Desktop) -> Result<()> {
                 tray::Action::Tab(id) => {
                     workspace.select(id);
                 }
-                tray::Action::Open => {}
+                tray::Action::Open => workspace.resume(),
             }
             match Desktop::open().await {
                 Ok(next) => {

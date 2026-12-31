@@ -1,5 +1,9 @@
 use super::*;
 use crate::vault;
+use gpui_component::{
+    checkbox::Checkbox,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 use protocol::Credential;
 
 impl Book {
@@ -33,7 +37,11 @@ impl Book {
         self.selected()
             .map(|h| &h.target)
             .filter(|old| {
-                old.host == t.host && old.port == t.port && old.pin != t.pin && t.validate().is_ok()
+                !old.pin.is_empty()
+                    && old.host.eq_ignore_ascii_case(&t.host)
+                    && old.port == t.port
+                    && old.pin != t.pin
+                    && t.validate().is_ok()
             })
             .cloned()
     }
@@ -41,6 +49,9 @@ impl Book {
 
 impl EasyCatty {
     fn bind(&mut self, id: Option<i64>, w: &mut Window, cx: &mut Context<Self>) {
+        if id != self.book.identity {
+            self.book.reset_secret();
+        }
         self.book.identity = id;
         if let Some(i) = self.book.current_identity() {
             self.user
@@ -53,59 +64,88 @@ impl EasyCatty {
     }
 
     pub fn identity_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (label, color) = match (self.book.identity, self.book.current_identity()) {
-            (_, Some(i)) => (
-                format!("{} · {}", i.name, self.book.secret_label()),
-                theme::p().text,
-            ),
-            (Some(_), _) => ("身份缺失 · 点击重新绑定".to_string(), theme::p().danger),
-            _ => ("选择或新建身份".to_string(), theme::p().text_muted),
+        let selected = self.book.identity;
+        let p = theme::p();
+        let describe = |i: &Identity| {
+            let mode = if i.key_path.is_empty() {
+                "密码"
+            } else {
+                "私钥"
+            };
+            format!("{mode} · {}", i.name)
         };
-        div()
-            .id("manage-identities")
-            .h(px(34.))
-            .px_3()
-            .rounded_lg()
-            .bg(rgb(theme::p().input_bg))
-            .border_1()
-            .border_color(rgb(theme::p().border))
-            .hover(|s| s.bg(rgb(theme::p().elevated)))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
+        let label = match (selected, self.book.current_identity()) {
+            (_, Some(i)) => describe(i),
+            (Some(_), None) => "身份缺失，请重新选择".to_owned(),
+            _ => "密码".to_owned(),
+        };
+        let view = cx.weak_entity();
+        Button::new("auth-method")
+            .debug_selector(|| "auth-method".into())
+            .w_full()
+            .h(px(36.))
+            .tab_index(5)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icons::icon("key", 14., theme::p().text_muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(color))
-                            .child(label),
-                    ),
+                    .w_full()
+                    .min_w_0()
+                    .child(icons::icon("key", 14., p.text_muted))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
+                    .child(icons::icon("chevron-down", 14., p.text_muted)),
             )
-            .child(icons::icon("chevron-right", 14., theme::p().text_dim))
-            .on_click(cx.listener(|ui, _, w, cx| {
-                ui.error = ui.book.refresh().err();
-                if ui.error.is_none() {
-                    let user = ui.user.read(cx).value();
-                    ui.book
-                        .identity_user
-                        .update(cx, |s, cx| s.set_value(user, w, cx));
-                    ui.book.removing = None;
-                    ui.page = Page::Identities;
+            .dropdown_menu(move |mut menu, _, cx| {
+                let Some(ui) = view.upgrade() else {
+                    return menu;
+                };
+                let option = |label: String, id: Option<i64>| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label)
+                        .checked(selected == id)
+                        .on_click(move |_, w, cx| {
+                            let _ = view.update(cx, |ui, cx| ui.bind(id, w, cx));
+                        })
+                };
+                menu = menu
+                    .min_w(px(270.))
+                    .max_h(px(244.))
+                    .scrollable(true)
+                    .item(option("密码".to_owned(), None));
+                for i in &ui.read(cx).book.identities {
+                    menu = menu.item(option(format!("{}  ({})", describe(i), i.user), Some(i.id)));
                 }
-                cx.notify();
-            }))
+                let view = view.clone();
+                menu.separator()
+                    .item(PopupMenuItem::new("新建身份（密码或私钥）…").on_click(
+                        move |_, w, cx| {
+                            let _ = view.update(cx, |ui, cx| {
+                                let user = ui.user.read(cx).value();
+                                ui.book
+                                    .identity_user
+                                    .update(cx, |s, cx| s.set_value(user, w, cx));
+                                ui.book.adding_identity = true;
+                                ui.error = None;
+                                ui.book.identity_name.update(cx, |s, cx| s.focus(w, cx));
+                                cx.notify();
+                            });
+                        },
+                    ))
+            })
+    }
+
+    pub(super) fn new_identity_overlay(&self, cx: &mut Context<Self>) -> Div {
+        theme::scrim().child(
+            self.create_identity_form(cx)
+                .when_some(self.error, |d, e| d.child(theme::alert(e)))
+                .child(
+                    Button::new("cancel-new-identity")
+                        .ghost()
+                        .label("取消")
+                        .on_click(cx.listener(|ui, _, _, cx| ui.dismiss_form(cx))),
+                ),
+        )
     }
 
     pub fn identity_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -271,7 +311,39 @@ impl EasyCatty {
                 );
             }
         }
-        let create = theme::section_card()
+        let create = self.create_identity_form(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::p().text_muted))
+                            .child("选择后回到主机表单，保存主机才会写入关联。"),
+                    )
+                    .child(
+                        Button::new("back")
+                            .small()
+                            .label("返回主机")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.page = Page::Form;
+                                ui.error = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().flex().items_start().gap_4().child(list).child(create))
+    }
+
+    fn create_identity_form(&self, cx: &mut Context<Self>) -> Div {
+        let b = &self.book;
+        theme::section_card()
             .w(px(340.))
             .flex_shrink_0()
             .bg(rgb(theme::p().surface))
@@ -310,34 +382,151 @@ impl EasyCatty {
                             }
                         }
                     })),
-            );
-        div()
+            )
+    }
+
+    fn confirm_first_key(&mut self, cx: &mut Context<Self>) -> library::Result<()> {
+        let Page::FirstKey(target, jump) = &self.page else {
+            return Err("请重新连接。");
+        };
+        let (target, jump) = (target.clone(), *jump);
+        let mut expected = if jump {
+            self.book
+                .jump_target()
+                .ok_or("跳板机已变化，请重新连接。")?
+        } else {
+            self.target(cx)
+        };
+        if !expected.pin.is_empty() {
+            return Err("主机指纹已变化，请重新连接。");
+        }
+        expected.pin.clone_from(&target.pin);
+        target.validate()?;
+        if expected != target {
+            return Err("连接目标已变化，请重新连接。");
+        }
+        if jump || self.book.is_saved() {
+            self.book.library()?.trust_first_key(&target)?;
+            self.book.refresh()?;
+        } else {
+            self.book.library()?.check_pin(&target)?;
+            self.temporary_trust = Some(target.clone());
+        }
+        self.submit(
+            Request::TrustHost { target, jump },
+            "正在确认服务器身份…",
+            cx,
+        );
+        self.error.map_or(Ok(()), Err)
+    }
+
+    pub fn first_key_panel(&self, target: &Target, jump: bool, cx: &mut Context<Self>) -> Div {
+        let p = theme::p();
+        let persist = jump || self.book.is_saved();
+        let fingerprint = target.pin.clone();
+        let notice = if persist {
+            "请通过服务器控制台或管理员核对指纹。确认后将为此地址和端口保存指纹，后续连接自动比对。"
+        } else {
+            "请通过服务器控制台或管理员核对指纹。此为临时连接，不会写入主机库。"
+        };
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(17.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(icons::icon("shield", 20., p.accent_text))
+            .child(if jump {
+                "首次连接此跳板机"
+            } else {
+                "首次连接此服务器"
+            });
+        let copy = Button::new("copy-host-key")
+            .ghost()
+            .small()
+            .icon(icons::glyph("copy"))
+            .label("复制")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()))
+            });
+        let key = div()
+            .bg(rgb(p.sidebar))
+            .rounded_lg()
+            .p_3()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .child(theme::section_label("服务器公钥指纹"))
+                    .child(copy),
+            )
+            .child(
+                div()
+                    .font_family(crate::theme::MONO)
+                    .text_size(px(14.))
+                    .child(target.pin.clone()),
+            );
+        let card = theme::card_chrome(520.)
+            .p(px(24.))
+            .gap_4()
+            .track_focus(&self.key_prompt_focus)
+            .on_key_down(cx.listener(|ui, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    ui.submit(Request::Cancel, "正在取消…", cx);
+                }
+            }))
+            .child(heading)
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .child(format!("{}@{}:{}", target.user, target.host, target.port)),
+            )
+            .child(key)
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(21.))
+                    .text_color(rgb(p.text_muted))
+                    .child(notice),
+            )
+            .when_some(self.error, |d, e| d.child(theme::alert(e)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child("选择后回到主机表单，保存主机才会写入关联。"),
+                        Button::new("cancel-key")
+                            .debug_selector(|| "cancel-key".into())
+                            .h(px(34.))
+                            .label("取消")
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.submit(Request::Cancel, "正在取消…", cx)
+                            })),
                     )
                     .child(
-                        Button::new("back")
-                            .small()
-                            .label("返回主机")
+                        Button::new("trust-key")
+                            .debug_selector(|| "trust-key".into())
+                            .primary()
+                            .h(px(34.))
+                            .label(if persist {
+                                "信任并继续"
+                            } else {
+                                "仅本次信任"
+                            })
                             .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.page = Page::Form;
-                                ui.error = None;
+                                ui.error = ui.confirm_first_key(cx).err();
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(div().flex().items_start().gap_4().child(list).child(create))
+            );
+        Self::centered(card)
     }
 
     pub fn pin_panel(&self, old: &Target, new: &Target, cx: &mut Context<Self>) -> Div {
@@ -413,6 +602,7 @@ impl EasyCatty {
                                     .and_then(|db| db.replace_pin(&old, &new))
                                     .and_then(|_| ui.book.refresh())
                                     .err();
+                                ui.book.reset_secret();
                                 ui.page = Page::Form;
                                 cx.notify();
                             })),
@@ -420,10 +610,48 @@ impl EasyCatty {
             )
     }
 
-    fn saved_target(&self, cx: &App) -> Option<&Host> {
+    pub(crate) fn saved_target(&self, cx: &App) -> Option<&Host> {
         self.book
             .selected()
             .filter(|h| h.target == self.target(cx) && h.identity == self.book.identity)
+    }
+
+    pub(super) fn remember_checkbox(&self, cx: &mut Context<Self>) -> Checkbox {
+        Checkbox::new("remember")
+            .debug_selector(|| "remember".into())
+            .xsmall()
+            .tab_index(6)
+            .label(if self.saved_target(cx).is_some_and(|h| h.remembered) {
+                "记住新凭据"
+            } else {
+                "登录成功后记住"
+            })
+            .checked(self.book.remember)
+            .on_click(cx.listener(|ui, checked, _, cx| {
+                ui.book.remember = *checked;
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn forget_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("forget")
+            .debug_selector(|| "forget".into())
+            .tooltip("清除本机保存的登录凭据")
+            .xsmall()
+            .ghost()
+            .label("忘记")
+            .on_click(cx.listener(|ui, _, _, cx| {
+                ui.error = ui
+                    .book
+                    .library()
+                    .and_then(|db| {
+                        db.store_secret(ui.saved_target(cx).ok_or("请重新选择主机。")?, None)
+                    })
+                    .and_then(|_| ui.book.refresh())
+                    .err();
+                ui.book.remember = false;
+                cx.notify();
+            }))
     }
 
     pub fn credential_actions(&self, cx: &mut Context<Self>) -> Div {
@@ -444,20 +672,7 @@ impl EasyCatty {
                     .child("仅本次使用。要记住凭据，请先保存主机。"),
             );
         };
-        row = row.child(
-            Button::new("remember")
-                .xsmall()
-                .ghost()
-                .label(if self.book.remember {
-                    "✓ 登录成功后记住"
-                } else {
-                    "□ 记住凭据"
-                })
-                .on_click(cx.listener(|ui, _, _, cx| {
-                    ui.book.remember = !ui.book.remember;
-                    cx.notify();
-                })),
-        );
+        row = row.child(self.remember_checkbox(cx));
         if h.remembered {
             row = row
                 .child(
@@ -469,27 +684,7 @@ impl EasyCatty {
                             cx.notify();
                         })),
                 )
-                .child(
-                    Button::new("forget")
-                        .xsmall()
-                        .ghost()
-                        .label("忘记")
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.error = ui
-                                .book
-                                .library()
-                                .and_then(|db| {
-                                    db.store_secret(
-                                        ui.saved_target(cx).ok_or("请重新选择主机。")?,
-                                        None,
-                                    )
-                                })
-                                .and_then(|_| ui.book.refresh())
-                                .err();
-                            ui.book.remember = false;
-                            cx.notify();
-                        })),
-                );
+                .child(self.forget_button(cx));
         }
         row
     }
@@ -500,6 +695,7 @@ impl EasyCatty {
         };
         let db = self.book.library()?;
         let target = self.target(cx);
+        target.validate()?;
         self.book.check_identity(&target)?;
         db.check_pin(&target)?;
         let host = self.saved_target(cx);

@@ -167,9 +167,18 @@ async fn key(p: &mut NamedPipeClient, k: Input) {
 async fn text(p: &mut NamedPipeClient, t: &str) {
     key(p, Input::Text(t.into())).await;
 }
+async fn event(p: &mut NamedPipeClient) -> Update {
+    loop {
+        match receive(p).await.unwrap() {
+            Update::Transfers(_) | Update::Tunnels(_) => continue,
+            other => return other,
+        }
+    }
+}
+
 async fn frame(p: &mut NamedPipeClient, needle: &str) -> String {
     loop {
-        let Update::Frame(1, f) = receive(p).await.expect("no terminal frame") else {
+        let Update::Frame(1, f) = event(p).await else {
             panic!("not connected")
         };
         if let Some(line) = f.lines.iter().rev().find(|s| s.contains(needle)) {
@@ -182,14 +191,14 @@ async fn peer(pid: u32) {
     assert_eq!(env::args().count(), 2); // only the host PID, no password argument
     pipe::verify_host_image(pid).unwrap();
     let mut p = pipe::connect(pid).unwrap();
-    let event = receive(&mut p).await.unwrap();
-    let initial = matches!(event, Update::Form(None));
+    let first = event(&mut p).await;
+    let initial = matches!(first, Update::Form(None));
     let line = if initial {
         let target = Target {
             host: Ipv4Addr::LOCALHOST.to_string(),
             port: env::var("EC_PORT").unwrap().parse().unwrap(),
             user: "fixture".into(),
-            pin: env::var("EC_PIN").unwrap(),
+            pin: String::new(),
         };
         send(
             &mut p,
@@ -197,11 +206,29 @@ async fn peer(pid: u32) {
                 target,
                 identity: None,
                 profile: None,
+                jump: None,
             }),
         )
         .await
         .unwrap();
-        assert!(matches!(receive(&mut p).await.unwrap(), Update::Password));
+        let Update::HostKey {
+            target,
+            jump: false,
+        } = event(&mut p).await
+        else {
+            panic!("missing first-contact host key");
+        };
+        assert_eq!(target.pin, env::var("EC_PIN").unwrap());
+        send(
+            &mut p,
+            &Request::TrustHost {
+                target,
+                jump: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(event(&mut p).await, Update::Password));
         let value = env::var("EC_FIXTURE").unwrap();
         let credential = if env::var("EC_KEY").unwrap() == "yes" {
             protocol::Credential::EncryptedKey {
@@ -219,11 +246,15 @@ async fn peer(pid: u32) {
         send(&mut p, &Request::Authenticate(credential))
             .await
             .unwrap();
-        let Update::Layout(tabs, Some(1)) = receive(&mut p).await.unwrap() else {
+        let Update::Layout(tabs, Some(1)) = event(&mut p).await else {
             panic!("no SSH session")
         };
         assert_eq!(tabs.len(), 1);
-        assert!(tabs[0].online && tabs[0].connection.is_some());
+        assert!(tabs[0].online);
+        assert_eq!(
+            tabs[0].connection.as_ref().unwrap().target.pin,
+            env::var("EC_PIN").unwrap()
+        );
         frame(&mut p, "EC_READY").await;
         key(&mut p, Input::Resize(Size { cols: 89, rows: 26 })).await;
         text(&mut p, "ab中文x").await;
@@ -242,7 +273,7 @@ async fn peer(pid: u32) {
         text(&mut p, "\x03").await;
         // Vim may discard queued keys on interrupt. Wait until normal mode has redrawn.
         loop {
-            let Update::Frame(1, f) = receive(&mut p).await.unwrap() else {
+            let Update::Frame(1, f) = event(&mut p).await else {
                 panic!("Vim disconnected")
             };
             if f.cursor == Some((1, 0)) && f.lines[0].starts_with("EZC_VIM") {
@@ -252,12 +283,12 @@ async fn peer(pid: u32) {
         text(&mut p, ":q!\r").await;
         frame(&mut p, "EC_COUNT:").await
     } else {
-        let Update::Layout(tabs, Some(1)) = event else {
+        let Update::Layout(tabs, Some(1)) = first else {
             panic!("missing restored layout")
         };
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].online);
-        let Update::Frame(1, f) = receive(&mut p).await.unwrap() else {
+        let Update::Frame(1, f) = event(&mut p).await else {
             panic!("relogin requested")
         };
         assert_eq!(f.size, Size { cols: 89, rows: 26 });

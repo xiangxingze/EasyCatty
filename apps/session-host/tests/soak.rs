@@ -90,7 +90,7 @@ impl server::Handler for Echo {
             sftp::Sandbox {
                 root: self.root.clone(),
                 listed: false,
-                file: None,
+                files: Default::default(),
                 cut: None,
             },
         )
@@ -663,6 +663,7 @@ async fn peer(pid: u32) {
                     target,
                     identity: Some(id as i64),
                     profile: None,
+                    jump: None,
                 }),
             )
             .await
@@ -730,6 +731,8 @@ async fn peer(pid: u32) {
                 local_dir.join(&name).exists()
             };
             let plan = Plan {
+                options: Default::default(),
+                dir: false,
                 from,
                 local: local_dir.to_str().unwrap().into(),
                 remote: "/slow".into(),

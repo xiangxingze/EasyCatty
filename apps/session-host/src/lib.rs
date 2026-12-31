@@ -1,7 +1,9 @@
 //! Shared session engine: supervised on Windows and embedded on Unix.
+mod archive;
 mod files;
 #[cfg_attr(unix, path = "local_unix.rs")]
 mod local;
+mod metrics;
 mod ssh;
 mod terminal;
 mod transfer;

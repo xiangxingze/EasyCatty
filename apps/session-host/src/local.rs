@@ -2,7 +2,14 @@
 use crate::SharedTerminal;
 use anyhow::{Result, bail};
 use protocol::{Input, Size};
-use std::{ffi::OsStr, mem::size_of, os::windows::ffi::OsStrExt, ptr};
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    mem::size_of,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    ptr,
+};
 use tokio::sync::mpsc;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, S_OK},
@@ -10,6 +17,7 @@ use windows_sys::Win32::{
     System::{
         Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
         Pipes::CreatePipe,
+        SystemInformation::GetSystemDirectoryW,
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -47,11 +55,30 @@ impl Drop for Pty {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+// Neither the portable app directory nor the working directory is a trusted shell source.
+pub(super) fn system_shells() -> io::Result<(PathBuf, PathBuf)> {
+    let mut buf = vec![0u16; 32768];
+    // SAFETY: the writable buffer length is supplied in WCHARs.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= buf.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let dir = PathBuf::from(OsString::from_wide(&buf[..len]));
+    Ok((
+        dir.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+        dir.join("cmd.exe"),
+    ))
 }
 
 fn spawn_conpty(size: Size) -> Result<(Pty, Handle)> {
+    let (powershell, cmd) = system_shells()?;
     unsafe {
         let (mut in_read, mut in_write) = (ptr::null_mut(), ptr::null_mut());
         let (mut out_read, mut out_write) = (ptr::null_mut(), ptr::null_mut());
@@ -105,24 +132,12 @@ fn spawn_conpty(size: Size) -> Result<(Pty, Handle)> {
         si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         si.lpAttributeList = attr_list;
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let mut cmd = wide("powershell.exe -NoLogo");
-        let ok = CreateProcessW(
-            ptr::null(),
-            cmd.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            EXTENDED_STARTUPINFO_PRESENT,
-            ptr::null(),
-            ptr::null(),
-            &si.StartupInfo,
-            &mut pi,
-        );
-        let ok = if ok == 0 {
-            let mut fallback = wide("cmd.exe");
+        let mut start = |path: &Path, args: &str| {
+            let application = wide(path);
+            let mut command_line = wide(args);
             CreateProcessW(
-                ptr::null(),
-                fallback.as_mut_ptr(),
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
                 0,
@@ -131,12 +146,11 @@ fn spawn_conpty(size: Size) -> Result<(Pty, Handle)> {
                 ptr::null(),
                 &si.StartupInfo,
                 &mut pi,
-            )
-        } else {
-            ok
+            ) != 0
         };
+        let ok = start(&powershell, "powershell.exe -NoLogo") || start(&cmd, "cmd.exe");
         DeleteProcThreadAttributeList(attr_list);
-        if ok == 0 {
+        if !ok {
             ClosePseudoConsole(hpc);
             bail!("CreateProcessW failed");
         }

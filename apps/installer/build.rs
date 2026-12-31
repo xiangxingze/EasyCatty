@@ -1,6 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
+#[path = "../windows_icon.rs"]
+mod windows_icon;
+
 fn main() {
+    windows_icon::main();
     println!("cargo:rustc-check-cfg=cfg(embedded_payload)");
     println!("cargo:rerun-if-env-changed=EASYCATTY_PAYLOAD_DIR");
     let Ok(dir) = env::var("EASYCATTY_PAYLOAD_DIR") else {

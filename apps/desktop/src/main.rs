@@ -1,11 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ai;
 mod clipboard;
 mod editor;
 mod files;
 mod hosts;
 mod icons;
 pub(crate) mod library;
+mod monitor;
+mod settings;
 mod snippets;
 mod ssh_config;
 mod tabs;
@@ -60,6 +63,7 @@ enum Page {
     Tunnels,
     ImportSsh,
     PinChange(Target, Target),
+    FirstKey(Target, bool),
     Waiting(&'static str),
     Password(Entity<InputState>),
     JumpPassword(Target, Entity<InputState>),
@@ -81,12 +85,16 @@ pub(crate) struct EasyCatty {
     active: Option<SessionId>,
     tab_offset: usize,
     closing: Option<tabs::Close>,
+    dialog_focus: FocusHandle,
+    key_prompt_focus: FocusHandle,
+    before_dialog: Option<FocusHandle>,
     authenticating: bool,
     book: hosts::Book,
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
     pin: Entity<InputState>,
+    temporary_trust: Option<Target>,
     error: Option<&'static str>,
     last_failure: Option<Failure>,
     requests: mpsc::Sender<Request>,
@@ -99,21 +107,39 @@ pub(crate) struct EasyCatty {
     search: Entity<InputState>,
     highlight: String,
     last_size: Option<protocol::Size>,
-    files: Option<[files::Pane; 2]>,
+    files: HashMap<SessionId, [files::Pane; 2]>,
     browse_ticket: u64,
     jobs: Vec<protocol::files::Transfer>,
     queue_visible: bool,
+    settings: Option<settings::Section>,
+    settings_focus: Option<FocusHandle>,
+    discard_model: bool,
+    picker: Option<tabs::Picker>,
+    picked: Option<SessionId>,
+    picker_scroll: ScrollHandle,
+    session_search: Entity<InputState>,
+    find_visible: bool,
+    transfer_view: bool,
+    sidebar_width: Option<f32>,
+    transfer_split: f32,
+    local_first: bool,
+    auto_files: bool,
+    follow_directory: bool,
     snippets_visible: bool,
     tunnels: Vec<protocol::tunnels::Tunnel>,
     tunnels_visible: bool,
     tunnel_error: Option<String>,
-    proposed: Option<(SessionId, protocol::files::Plan, bool)>,
+    proposed: Option<(SessionId, Vec<protocol::files::Plan>, bool)>,
     split: Option<terminal::Split>,
     pending_split: Option<(terminal::SplitAxis, SessionId)>,
     split_frames: HashMap<SessionId, Screen>,
     split_sizes: HashMap<SessionId, protocol::Size>,
     keyword_highlight: bool,
     editor: Option<editor::RemoteEditor>,
+    monitor: monitor::MonitorState,
+    monitor_visible: bool,
+    ai: ai::AiState,
+    ai_visible: bool,
 }
 
 impl EasyCatty {
@@ -191,19 +217,70 @@ impl EasyCatty {
             },
         )
         .detach();
+        let session_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索别名、账号、地址或会话编号"));
+        cx.subscribe_in(
+            &session_search,
+            window,
+            |ui, _, ev: &gpui_component::input::InputEvent, w, cx| {
+                match ev {
+                    gpui_component::input::InputEvent::Change => {
+                        ui.picked = None;
+                        ui.picker_scroll.scroll_to_item(0);
+                    }
+                    gpui_component::input::InputEvent::PressEnter { .. } if ui.picker.is_some() => {
+                        let ids = ui.filtered_sessions(cx);
+                        if let Some(id) = ui.picked.or_else(|| match ids.as_slice() {
+                            [only] => Some(*only),
+                            _ => None,
+                        }) {
+                            ui.choose_session(id, w, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        let prefs = settings::Preferences::load();
         Self {
+            settings: None,
+            settings_focus: None,
+            discard_model: false,
+            picker: None,
+            picked: None,
+            picker_scroll: ScrollHandle::new(),
+            session_search,
+            find_visible: false,
+            transfer_view: false,
+            sidebar_width: None,
+            transfer_split: 0.5,
+            local_first: false,
+            auto_files: prefs.auto_files,
+            follow_directory: prefs.follow_directory,
             page: Page::Waiting("正在连接本机会话进程…"),
             drawer: None,
             tabs: vec![],
             active: None,
             tab_offset: 0,
             closing: None,
+            dialog_focus: cx.focus_handle(),
+            key_prompt_focus: cx.focus_handle(),
+            before_dialog: None,
             authenticating: false,
             host: cx.new(|cx| InputState::new(window, cx).placeholder("主机名或 IP 地址")),
             port: cx.new(|cx| InputState::new(window, cx).default_value("22")),
             user: cx.new(|cx| InputState::new(window, cx).placeholder("登录用户名")),
-            pin: cx.new(|cx| InputState::new(window, cx).placeholder("SHA256:…")),
-            book: hosts::Book::new(db, window, cx),
+            temporary_trust: None,
+            pin: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("留空将在首次连接时获取 SHA256 指纹")
+            }),
+            book: {
+                let mut book = hosts::Book::new(db, window, cx);
+                book.compact = prefs.list;
+                book
+            },
             last_failure: None,
             requests: tx,
             error: None,
@@ -212,11 +289,11 @@ impl EasyCatty {
             selection: None,
             paste: None,
             grid_origin: Point::default(),
-            font_size: 16.,
+            font_size: prefs.font_size,
             search,
             highlight: String::new(),
             last_size: None,
-            files: None,
+            files: HashMap::new(),
             browse_ticket: 0,
             jobs: vec![],
             queue_visible: false,
@@ -229,8 +306,12 @@ impl EasyCatty {
             pending_split: None,
             split_frames: HashMap::new(),
             split_sizes: HashMap::new(),
-            keyword_highlight: true,
+            keyword_highlight: prefs.highlight,
             editor: None,
+            monitor: monitor::MonitorState::default(),
+            monitor_visible: false,
+            ai: ai::AiState::new(window, cx),
+            ai_visible: false,
         }
     }
 
@@ -240,9 +321,13 @@ impl EasyCatty {
             Page::Terminal(frame) if !frame.demo => "SSH 连接已断开，未自动重连。",
             _ => "与本机会话进程的连接已断开。",
         };
+        self.book.reset_secret();
         self.error = None;
         self.composition.clear();
         self.closing = None;
+        self.before_dialog = None;
+        self.settings = None;
+        self.picker = None;
         self.selection = None;
         self.paste = None;
         self.proposed = None;
@@ -256,6 +341,12 @@ impl EasyCatty {
         self.split_frames.clear();
         self.split_sizes.clear();
         self.editor = None;
+        self.monitor_visible = false;
+        self.monitor.reset(None);
+        self.ai_visible = false;
+        self.retain_agent_chats(&[]);
+        self.clear_ai_chat(cx);
+        self.files.clear();
         self.tabs.clear();
         self.active = None;
         self.page = Page::Closed(reason);
@@ -268,21 +359,38 @@ impl EasyCatty {
             return;
         }
         self.page = match update {
+            Update::RestoreSplit(pair) => {
+                self.split = Some(pair);
+                return;
+            }
             Update::Layout(tabs, active) => {
-                let same_active = self.active == active && active.is_some();
-                self.selection = None;
-                self.paste = None;
-                self.highlight.clear();
-                self.search.update(cx, |f, cx| f.set_value("", window, cx));
+                let same_active = self.active == active
+                    && self.current().is_some_and(|old| {
+                        tabs.iter().any(|new| ai::history::same_session(old, new))
+                    });
                 if !same_active {
-                    self.files = None;
+                    self.archive_agent_chat(cx);
+                    self.reset_session_tools(window, cx);
+                    self.selection = None;
+                    self.paste = None;
+                    self.highlight.clear();
+                    self.search.update(cx, |f, cx| f.set_value("", window, cx));
                     self.proposed = None;
                     self.editor = None;
+                    self.monitor.reset(active);
+                    self.tunnels_visible = false;
                 }
-                self.queue_visible = false;
-                self.tunnels_visible = false;
+                self.retain_agent_chats(&tabs);
+                self.files
+                    .retain(|id, _| tabs.iter().any(|t| t.id == *id && t.online));
+                if self.transfer_view && !active.is_some_and(|id| self.files.contains_key(&id)) {
+                    self.transfer_view = false;
+                }
                 self.tabs = tabs;
                 self.active = active;
+                if self.current().is_some_and(|t| !t.online) {
+                    self.monitor.reset(None);
+                }
                 self.last_size = None;
                 self.split_sizes.clear();
                 self.composition.clear();
@@ -291,39 +399,43 @@ impl EasyCatty {
                     && new_active != orig
                     && self.tabs.iter().any(|t| t.id == orig)
                 {
-                    self.split = Some(terminal::Split {
-                        axis,
-                        first: orig,
-                        second: new_active,
-                    });
-                    let _ = self.requests.try_send(Request::Watch(Some(orig)));
-                } else if let Some(split) = self.split {
-                    let has_first = self.tabs.iter().any(|t| t.id == split.first);
-                    let has_second = self.tabs.iter().any(|t| t.id == split.second);
-                    let active_in_split =
-                        active == Some(split.first) || active == Some(split.second);
-                    if !has_first || !has_second || !active_in_split {
+                    self.set_split(
+                        Some(terminal::Split {
+                            axis,
+                            first: orig,
+                            second: new_active,
+                        }),
+                        cx,
+                    );
+                } else if let Some(pair) = self.split {
+                    if ![pair.first, pair.second]
+                        .iter()
+                        .all(|id| self.tabs.iter().any(|t| t.id == *id))
+                    {
                         self.split = None;
+                    }
+                    if self.split_other().is_none() {
                         self.split_frames.clear();
-                        let _ = self.requests.try_send(Request::Watch(None));
-                    } else if let Some(other) = self.split_other() {
-                        let _ = self.requests.try_send(Request::Watch(Some(other)));
                     }
                 }
                 self.reveal_active(window);
                 self.sync_tunnel_session();
                 if self.authenticating {
                     self.authenticating = false;
+                    self.drawer = None;
                     if self.current().is_some_and(|t| t.connection.is_some()) {
                         self.logged_in(cx);
                     }
-                } else if let Some(connection) = self.current().and_then(|t| t.connection.clone()) {
+                } else if !same_active
+                    && let Some(connection) = self.current().and_then(|t| t.connection.clone())
+                {
                     self.restore_target(&connection, window, cx);
                 }
                 cx.notify();
                 return;
             }
             Update::Transfers(jobs) => {
+                self.refresh_transfers(&jobs, cx);
                 self.jobs = jobs;
                 cx.notify();
                 return;
@@ -344,23 +456,48 @@ impl EasyCatty {
                 return;
             }
             Update::Folder(id, ticket, side, result) => {
+                if self.agent_file_pending(id, ticket) {
+                    self.agent_folder_result(result, cx);
+                    return;
+                }
                 self.folder_result(id, ticket, side, result, window, cx);
                 return;
             }
             Update::FileContent(id, ticket, result) => {
+                if self.agent_file_pending(id, ticket) {
+                    self.agent_file_result(result, cx);
+                    return;
+                }
                 self.file_content_result(id, ticket, result, window, cx);
                 return;
             }
             Update::FileSaved(id, ticket, result) => {
+                if self.agent_file_pending(id, ticket) {
+                    self.agent_saved_result(result, cx);
+                    return;
+                }
                 self.file_saved_result(id, ticket, result, cx);
                 return;
             }
+            Update::Metrics(id, result) => {
+                self.metrics_result(id, result, cx);
+                return;
+            }
+            Update::CommandResult(id, ticket, result) => {
+                self.ai_command_result(id, ticket, result, cx);
+                return;
+            }
             Update::Disconnected(id) => {
+                self.forget_agent_chats(id);
+                self.files.remove(&id);
                 if self.active == Some(id) {
+                    if matches!(self.picker, Some(tabs::Picker::Split(_))) {
+                        self.picker = None;
+                    }
+                    self.reset_session_tools(window, cx);
+                    self.monitor.reset(None);
                     self.paste = None;
-                    self.files = None;
                     self.proposed = None;
-                    self.editor = None;
                     self.composition.clear();
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -370,21 +507,31 @@ impl EasyCatty {
                 return;
             }
             Update::Form(failure) => {
+                self.temporary_trust = None;
                 self.authenticating = false;
                 self.active = None;
-                self.book.remember = false;
-                self.book.pending = None;
+                self.book.reset_secret();
                 self.error = failure.as_ref().map(|f| match f {
                     Failure::Invalid => "连接信息格式不正确。",
-                    Failure::Untrusted => "主机指纹不匹配，已停止连接。请通过可信渠道核对。",
+                    Failure::Untrusted => {
+                        "服务器指纹与已知记录不符，连接已阻止。请先向管理员核对，不要直接替换。"
+                    }
                     Failure::Unreachable => "无法建立 SSH 连接，请检查目标、端口和网络。",
                     Failure::Timeout => "连接超时，请稍后重试。",
                     Failure::Rejected => "服务器拒绝了登录，请检查账号或认证方式。",
                     Failure::KeyFile => {
                         "加密私钥不可用。请核对本机 OpenSSH 密钥路径及口令，未改用密码。"
                     }
-                    Failure::Shell => "服务器未接受交互终端请求。",
+                    Failure::SessionChannel => {
+                        "认证已通过，但无法打开 SSH 会话通道。请检查服务器会话数限制。"
+                    }
+                    Failure::Pty => "认证已通过，但无法分配终端（PTY）。请检查账户的终端权限。",
+                    Failure::Shell => {
+                        "认证已通过，但无法启动交互式 Shell。请检查账户的登录 Shell。"
+                    }
                 });
+                let retry_secret = matches!(failure, Some(Failure::Rejected | Failure::KeyFile))
+                    && self.book.jump_host.is_none();
                 if failure.is_some() {
                     self.last_failure = failure;
                     if self.drawer.is_none() {
@@ -398,27 +545,76 @@ impl EasyCatty {
                 if self.book.library().is_err() {
                     Page::Maintenance
                 } else {
-                    if self.drawer.is_some() {
+                    if retry_secret {
+                        self.book
+                            .secret_input(window, cx)
+                            .update(cx, |s, cx| s.focus(window, cx));
+                    } else if self.drawer.is_some() {
                         self.host.update(cx, |s, cx| s.focus(window, cx));
                     }
                     Page::Form
                 }
             }
+            Update::HostKey { target, jump } => {
+                self.authenticating = false;
+                self.error = None;
+                self.key_prompt_focus.focus(window);
+                Page::FirstKey(target, jump)
+            }
             Update::Password => {
-                let password = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .masked(true)
-                        .placeholder("默认仅本次登录使用")
+                // Consume the permission once, only on the verified target challenge.
+                self.book.auto_jump = None;
+                let profile = self.book.auto_target.take();
+                let waiting = matches!(self.page, Page::Waiting(_));
+                let input = self
+                    .book
+                    .secret
+                    .take()
+                    .filter(|s| waiting && !s.read(cx).value().is_empty());
+                let saved = waiting
+                    && input.is_none()
+                    && self
+                        .saved_target(cx)
+                        .is_some_and(|h| cfg!(windows) && h.remembered && Some(h.id) == profile);
+                let submit = input.is_some() || saved;
+                let password = input.unwrap_or_else(|| {
+                    cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(true)
+                            .placeholder("默认仅本次登录使用")
+                    })
                 });
+                self.page = Page::Password(password.clone());
+                if submit {
+                    match self.authenticate(saved, cx) {
+                        Ok(()) if matches!(self.page, Page::Waiting(_)) => return,
+                        Err(e) => self.error = Some(e),
+                        _ => {}
+                    }
+                }
                 password.update(cx, |s, cx| s.focus(window, cx));
                 Page::Password(password)
             }
             Update::JumpPassword(jump_target) => {
+                let profile = self.book.auto_jump.take();
+                let saved = matches!(self.page, Page::Waiting(_))
+                    && self
+                        .book
+                        .selected_jump(&jump_target)
+                        .is_some_and(|h| cfg!(windows) && h.remembered && Some(h.id) == profile);
                 let password = cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
                         .placeholder("输入跳板机登录凭据")
                 });
+                if saved {
+                    self.page = Page::JumpPassword(jump_target.clone(), password.clone());
+                    match self.authenticate_jump(true, cx) {
+                        Ok(()) if matches!(self.page, Page::Waiting(_)) => return,
+                        Err(e) => self.error = Some(e),
+                        _ => {}
+                    }
+                }
                 password.update(cx, |s, cx| s.focus(window, cx));
                 Page::JumpPassword(jump_target, password)
             }
@@ -438,17 +634,35 @@ impl EasyCatty {
                 Page::Terminal(screen)
             }
         };
+        if let Page::Terminal(frame) = &self.page
+            && !frame.demo
+            && let Some(id) = self.live_id()
+        {
+            if self.monitor.session != Some(id) {
+                self.monitor.reset(Some(id));
+            }
+            self.start_monitor_loop(cx);
+            if self.current().is_some_and(|t| t.connection.is_some()) {
+                self.sync_remote_directory(id, window, cx);
+            }
+        }
         cx.notify();
     }
 
     fn submit(&mut self, request: Request, status: &'static str, cx: &mut Context<Self>) {
+        if matches!(request, Request::Cancel) {
+            self.book.reset_secret();
+        }
         let ending = matches!(request, Request::End);
         let auth = matches!(request, Request::Authenticate(_));
         if self.requests.try_send(request).is_ok() {
             self.selection = None;
             self.paste = None;
             self.authenticating = auth;
+            self.archive_agent_chat(cx);
             self.active = None;
+            self.clear_ai_chat(cx);
+            self.transfer_view = false;
             self.error = None;
             self.page = if ending {
                 Page::Ending(status)
@@ -461,7 +675,15 @@ impl EasyCatty {
         cx.notify();
     }
 
-    fn connect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn connect(&mut self, cx: &mut Context<Self>) {
+        if self.drawer == Some(Drawer::EditHost)
+            && self.book.pin_change(&self.target(cx)).is_none()
+            && let Err(e) = self.save_host(false, cx)
+        {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
         self.start_connect(cx);
     }
 
@@ -474,19 +696,28 @@ impl EasyCatty {
             return;
         }
         if let Err(error) = target
-            .validate()
+            .validate_profile()
             .and_then(|_| self.book.check_identity(&target))
             .and_then(|_| self.book.library()?.check_pin(&target))
+            .and_then(|_| {
+                if let Some(jump) = self.book.jump_target() {
+                    jump.validate_profile()?;
+                    self.book.library()?.check_pin(&jump)?;
+                }
+                Ok(())
+            })
         {
             self.error = Some(error);
             cx.notify();
             return;
         }
-        self.submit(
-            Request::Connect(self.connection(target)),
-            "正在核对服务器身份…",
-            cx,
-        );
+        let connection = self.connection(target);
+        let profile = connection.profile;
+        self.submit(Request::Connect(connection), "正在核对服务器身份…", cx);
+        if self.error.is_none() {
+            self.book.auto_target = profile;
+            self.book.auto_jump = self.book.jump_host;
+        }
     }
 
     pub(crate) fn open_quick_connect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -522,6 +753,7 @@ impl EasyCatty {
     }
 
     pub(crate) fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        self.book.reset_secret();
         self.drawer = None;
         self.error = None;
         cx.notify();
@@ -551,7 +783,7 @@ impl EasyCatty {
         if !q.user.is_empty() {
             self.user.update(cx, |s, cx| s.set_value(q.user, w, cx));
         }
-        self.pin.update(cx, |s, cx| s.focus(w, cx));
+        self.user.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
     }
 
@@ -564,16 +796,23 @@ impl EasyCatty {
         let Page::JumpPassword(jump_target, input) = &self.page else {
             return Ok(());
         };
-        let jump_host = self.book.host_by_target(jump_target).cloned();
-        let key_path = jump_host
-            .as_ref()
-            .and_then(|h| self.book.identity_by_id(h.identity))
+        jump_target.validate()?;
+        self.book.library()?.check_pin(jump_target)?;
+        let jump_host = self
+            .book
+            .selected_jump(jump_target)
+            .ok_or("跳板机已变化，请重新连接。")?;
+        if jump_host.identity.is_some() && self.book.identity_by_id(jump_host.identity).is_none() {
+            return Err("跳板机身份缺失，请重新选择身份。");
+        }
+        let key_path = self
+            .book
+            .identity_by_id(jump_host.identity)
             .map(|i| i.key_path.clone())
             .unwrap_or_default();
         let secret = if saved {
-            let h = jump_host.as_ref().ok_or("找不到跳板机主机记录。")?;
-            let sealed = self.book.library()?.secret(h)?;
-            vault::open(h, &sealed)?
+            let sealed = self.book.library()?.secret(jump_host)?;
+            vault::open(jump_host, &sealed)?
         } else {
             input.read(cx).value().to_string()
         };
@@ -615,47 +854,88 @@ fn field(label: &'static str, state: &Entity<InputState>, index: isize) -> Div {
 
 impl Render for EasyCatty {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(action) = self.closing {
-            let panel = self.exit_panel(action, cx);
-            return self.shell(window, cx, panel).into_any_element();
+        let workspace = self.workspace(window, cx);
+        let Some(action) = self.closing else {
+            return workspace;
+        };
+        if !self.dialog_focus.contains_focused(window, cx) {
+            self.before_dialog = window.focused(cx);
+            self.dialog_focus.focus(window);
         }
-        if self.proposed.is_some() || (self.queue_visible && matches!(self.page, Page::Terminal(_)))
-        {
+        div()
+            .size_full()
+            .relative()
+            .child(workspace)
+            .child(self.exit_panel(action, cx))
+    }
+}
+
+impl EasyCatty {
+    fn auth_overlay(&self) -> bool {
+        matches!(
+            self.page,
+            Page::FirstKey(..) | Page::Password(_) | Page::JumpPassword(..) | Page::PinChange(..)
+        ) || (self.drawer.is_some() && matches!(self.page, Page::Waiting(_)))
+    }
+
+    fn workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if let Some(section) = self.settings {
+            let panel = self.settings_panel(section, cx);
+            return self.shell(window, cx, panel);
+        }
+        if self.picker.is_some() {
+            let panel = self.session_picker(cx);
+            return self.shell(window, cx, panel);
+        }
+        if self.proposed.is_some() || self.queue_visible {
             let panel = self.transfer_panel(cx);
-            return self.shell(window, cx, panel).into_any_element();
+            if matches!(self.page, Page::Terminal(_)) {
+                return self
+                    .terminal(window, cx)
+                    .relative()
+                    .capture_key_down(cx.listener(|ui, event: &KeyDownEvent, w, cx| {
+                        if ui.closing.is_some() {
+                            return;
+                        }
+                        if event.keystroke.key == "escape" {
+                            if ui.proposed.take().is_none() {
+                                ui.queue_visible = false;
+                                ui.error = None;
+                            }
+                            ui.restore_focus(w, cx);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .child(theme::scrim().child(panel));
+            }
+            return self.shell(window, cx, panel);
         }
         if self.tunnels_visible && matches!(self.page, Page::Terminal(_)) {
             let panel = self.terminal_tunnels_overlay(cx);
-            return self.shell(window, cx, panel).into_any_element();
+            return self.shell(window, cx, panel);
         }
         if self.editor.is_some() && matches!(self.page, Page::Terminal(_)) {
             let panel = self.editor_panel(cx);
-            return self.shell(window, cx, panel).into_any_element();
+            return self.shell(window, cx, panel);
         }
         if let Some((id, text)) = &self.paste {
             let panel = self.paste_panel(*id, text, cx);
-            return self.shell(window, cx, panel).into_any_element();
+            return self.shell(window, cx, panel);
         }
         if matches!(self.page, Page::Terminal(_)) {
-            return self.terminal(window, cx).into_any_element();
-        }
-        if self.queue_visible {
-            let body = div()
-                .size_full()
-                .flex()
-                .child(self.nav_rail(cx))
-                .child(self.workspace_page("传输队列", self.transfer_queue_view(cx)));
-            return self.shell(window, cx, body).into_any_element();
+            let dialog = self.delete_dialog(cx);
+            return self
+                .terminal(window, cx)
+                .relative()
+                .when_some(dialog, |d, dialog| d.child(dialog));
         }
         let body = match &self.page {
             Page::Form => div()
                 .size_full()
                 .flex()
                 .child(self.nav_rail(cx))
-                .child(self.host_hub(window, cx))
-                .when_some(self.drawer, |row, mode| {
-                    row.child(self.drawer_panel(mode, cx))
-                }),
+                .child(self.host_hub(window, cx)),
             Page::Maintenance => div()
                 .size_full()
                 .flex()
@@ -681,6 +961,7 @@ impl Render for EasyCatty {
                 .flex()
                 .child(self.nav_rail(cx))
                 .child(self.workspace_page("导入 OpenSSH 配置", self.ssh_import_panel(cx))),
+            Page::FirstKey(target, jump) => self.first_key_panel(target, *jump, cx),
             Page::PinChange(old, new) => {
                 let mut card = theme::card_chrome(520.).child(self.pin_panel(old, new, cx));
                 if let Some(error) = self.error {
@@ -689,43 +970,64 @@ impl Render for EasyCatty {
                 Self::centered(card)
             }
             Page::Password(password) => {
-                let mut card = theme::card_chrome(480.)
+                let p = theme::p();
+                let secret_label = self.book.secret_label();
+                let mut card = theme::card_chrome(464.)
+                    .gap_4()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(rgba(theme::p().success_bg))
-                            .border_1()
-                            .border_color(rgba(theme::p().success_border))
+                            .gap_2()
+                            .child(icons::icon("server", 18., p.accent_text))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme::p().success_text))
-                                    .child(theme::dot(theme::p().success))
-                                    .child("主机指纹已核实"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(crate::theme::MONO)
-                                    .text_xs()
-                                    .text_color(rgb(theme::p().text))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!(
                                         "{}@{}:{}",
                                         self.user.read(cx).value(),
                                         self.host.read(cx).value(),
                                         self.port.read(cx).value()
                                     )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgba(p.success_border))
+                                    .bg(rgba(p.success_bg))
+                                    .text_xs()
+                                    .text_color(rgb(p.success_text))
+                                    .child(icons::icon("shield", 13., p.success_text))
+                                    .child("指纹已核实"),
                             ),
                     )
-                    .child(field(self.book.secret_label(), password, 0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .debug_selector(move || secret_label.into())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(p.text_muted))
+                                    .child(secret_label),
+                            )
+                            .child(Styled::h(
+                                Input::new(password).tab_index(0).mask_toggle(),
+                                px(36.),
+                            )),
+                    )
                     .child(self.credential_actions(cx))
                     .child(
                         div()
@@ -733,16 +1035,21 @@ impl Render for EasyCatty {
                             .border_t_1()
                             .border_color(rgb(theme::p().border_subtle))
                             .flex()
-                            .justify_between()
-                            .child(Button::new("cancel").small().label("返回").on_click(
-                                cx.listener(|ui, _, _, cx| {
-                                    ui.submit(Request::Cancel, "正在取消…", cx);
-                                }),
-                            ))
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel")
+                                    .ghost()
+                                    .h(px(34.))
+                                    .label("取消")
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.submit(Request::Cancel, "正在取消…", cx);
+                                    })),
+                            )
                             .child(
                                 Button::new("login")
                                     .debug_selector(|| format!("login-{}", self.tabs.len()))
-                                    .small()
+                                    .h(px(34.))
                                     .primary()
                                     .label("登录")
                                     .on_click(cx.listener(Self::login)),
@@ -754,7 +1061,7 @@ impl Render for EasyCatty {
                 Self::centered(card)
             }
             Page::JumpPassword(jump_target, password) => {
-                let jump_host = self.book.host_by_target(jump_target);
+                let jump_host = self.book.selected_jump(jump_target);
                 let key_mode = jump_host
                     .and_then(|h| self.book.identity_by_id(h.identity))
                     .is_some_and(|i| !i.key_path.is_empty());
@@ -822,14 +1129,17 @@ impl Render for EasyCatty {
                             .border_color(rgb(theme::p().border_subtle))
                             .flex()
                             .justify_between()
-                            .child(Button::new("cancel-jump").small().label("返回").on_click(
-                                cx.listener(|ui, _, _, cx| {
-                                    ui.submit(Request::Cancel, "正在取消…", cx);
-                                }),
-                            ))
+                            .child(
+                                Button::new("cancel-jump")
+                                    .h(px(34.))
+                                    .label("返回")
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.submit(Request::Cancel, "正在取消…", cx);
+                                    })),
+                            )
                             .child(
                                 Button::new("login-jump")
-                                    .small()
+                                    .h(px(34.))
                                     .primary()
                                     .label("认证跳板机并继续")
                                     .on_click(cx.listener(|ui, _, _, cx| {
@@ -882,11 +1192,47 @@ impl Render for EasyCatty {
             ),
             Page::Terminal(_) => unreachable!(),
         };
-        self.shell(window, cx, body).into_any_element()
+        if self.auth_overlay() {
+            let hub = div()
+                .size_full()
+                .flex()
+                .child(self.nav_rail(cx))
+                .child(self.host_hub(window, cx));
+            return self.shell(window, cx, hub).relative().child(
+                theme::scrim()
+                    .on_action(cx.listener(|ui, _: &gpui_component::input::Enter, _, cx| {
+                        cx.stop_propagation();
+                        if ui.closing.is_some() {
+                            return;
+                        }
+                        ui.error = match ui.page {
+                            Page::Password(_) => ui.authenticate(false, cx).err(),
+                            Page::JumpPassword(..) => ui.authenticate_jump(false, cx).err(),
+                            _ => return,
+                        };
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|ui, _: &gpui_component::input::Escape, _, cx| {
+                        if ui.closing.is_none()
+                            && matches!(ui.page, Page::Password(_) | Page::JumpPassword(..))
+                        {
+                            ui.submit(Request::Cancel, "正在取消…", cx);
+                        }
+                    }))
+                    .child(body),
+            );
+        }
+        let shell = self.shell(window, cx, body);
+        if let (Page::Form, Some(mode)) = (&self.page, self.drawer) {
+            let secret = self.book.secret_input(window, cx);
+            shell
+                .relative()
+                .child(self.connection_panel(mode, &secret, window, cx))
+        } else {
+            shell
+        }
     }
-}
 
-impl EasyCatty {
     fn shell(&self, window: &Window, cx: &mut Context<Self>, body: Div) -> Div {
         div()
             .size_full()
@@ -905,7 +1251,6 @@ impl EasyCatty {
             .items_center()
             .justify_center()
             .p_6()
-            .bg(rgb(theme::p().canvas))
             .child(card)
     }
 
@@ -929,7 +1274,7 @@ impl EasyCatty {
                     .items_center()
                     .child(
                         div()
-                            .text_base()
+                            .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme::p().text))
                             .child(title),
@@ -953,197 +1298,6 @@ impl EasyCatty {
                     ),
             )
     }
-
-    fn drawer_panel(&self, mode: Drawer, cx: &mut Context<Self>) -> Div {
-        let quick = mode == Drawer::QuickConnect;
-        let heading = if quick {
-            "快速连接".to_owned()
-        } else if let Some(name) = self.book.selected_name() {
-            format!("编辑 · {name}")
-        } else {
-            "新建主机".to_owned()
-        };
-        let icon_name = if quick { "bolt" } else { "server" };
-        let badge = if quick {
-            ("临时会话", theme::p().info, theme::p().info_bg)
-        } else if self.book.is_saved() {
-            ("已保存", theme::p().success_text, theme::p().success_bg)
-        } else {
-            ("新建", theme::p().accent_text, theme::p().accent_bg)
-        };
-        div()
-            .w(px(396.))
-            .h_full()
-            .flex_shrink_0()
-            .bg(rgb(theme::p().surface))
-            .border_l_1()
-            .border_color(rgb(theme::p().border))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(56.))
-                    .flex_shrink_0()
-                    .px_4()
-                    .bg(rgb(theme::p().surface))
-                    .border_b_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icons::icon(icon_name, 15., theme::p().accent_text))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::p().text))
-                                    .child(heading),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(theme::pill(badge.0, badge.1, badge.2))
-                            .child(
-                                div()
-                                    .id("close-drawer")
-                                    .w(px(26.))
-                                    .h(px(26.))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(rgb(theme::p().elevated)))
-                                    .child(icons::icon("win-close", 12., theme::p().text_muted))
-                                    .on_click(cx.listener(|ui, _, _, cx| ui.close_drawer(cx))),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("connection-form")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        theme::section_card()
-                            .child(theme::section_label("连接目标"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(field("主机地址", &self.host, 0).flex_1())
-                                    .child(field("端口", &self.port, 1).w(px(82.))),
-                            )
-                            .child(field("用户名", &self.user, 2))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::p().text_muted))
-                                            .child("认证身份"),
-                                    )
-                                    .child(self.identity_button(cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::p().text_muted))
-                                            .child("跳板机（Jump Host）"),
-                                    )
-                                    .child(self.jump_host_button(cx)),
-                            )
-                            .child(field("可信主机指纹", &self.pin, 3))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(rgb(theme::p().text_dim))
-                                    .child(icons::icon("shield", 12., theme::p().text_dim))
-                                    .child("需独立核实指纹，通过后才使用凭据"),
-                            ),
-                    )
-                    .when(!quick, |col| {
-                        col.child(
-                            theme::section_card()
-                                .child(theme::section_label("归档与标签"))
-                                .child(field("主机名称", &self.book.name, 4))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .child(field("分组", &self.book.group, 5).flex_1())
-                                        .child(field("标签", &self.book.tags, 6).flex_1()),
-                                ),
-                        )
-                    })
-                    .when_some(self.error, |col, e| col.child(theme::alert(e))),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .p_4()
-                    .bg(rgb(theme::p().surface))
-                    .border_t_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(quick, |foot| {
-                        foot.child(
-                            Button::new("save-as-host")
-                                .small()
-                                .w_full()
-                                .label("完善信息并保存为常用主机")
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.drawer = Some(Drawer::EditHost);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!quick, |foot| foot.child(self.host_actions(cx)))
-                    .child(
-                        Button::new("connect")
-                            .debug_selector(|| format!("connect-{}", self.tabs.len()))
-                            .primary()
-                            .w_full()
-                            .label("核对指纹并连接")
-                            .on_click(cx.listener(Self::connect)),
-                    ),
-            )
-    }
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -1157,6 +1311,11 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", clipboard::CopySelection, ctx),
         KeyBinding::new("ctrl-v", clipboard::PasteText, ctx),
         KeyBinding::new("ctrl-shift-v", clipboard::PasteText, ctx),
+        KeyBinding::new(
+            "shift-enter",
+            gpui_component::input::Enter { secondary: true },
+            Some("AiPrompt"),
+        ),
     ]);
 }
 

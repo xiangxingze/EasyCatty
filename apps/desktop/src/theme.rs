@@ -1,4 +1,7 @@
-use gpui::{App, Div, FontWeight, Hsla, ParentElement, Styled, div, px, rgb, rgba};
+use gpui::{
+    App, Div, FontWeight, Hsla, InteractiveElement, ParentElement, Stateful, Styled, div, px, rgb,
+    rgba,
+};
 use gpui_component::{Theme, ThemeMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,20 +53,20 @@ pub struct Palette {
 }
 
 const DARK: Palette = Palette {
-    canvas: 0x1c1f26,
-    chrome: 0x252932,
-    sidebar: 0x232730,
-    surface: 0x282c36,
-    input_bg: 0x181b22,
-    elevated: 0x323745,
-    selected: 0x2b3c58,
-    border: 0x414859,
-    border_subtle: 0x343a48,
+    canvas: 0x10141b,
+    chrome: 0x161b24,
+    sidebar: 0x151b25,
+    surface: 0x1b222e,
+    input_bg: 0x10151e,
+    elevated: 0x252f3f,
+    selected: 0x203656,
+    border: 0x354256,
+    border_subtle: 0x2a3444,
     text: 0xf5f7fa,
     text_muted: 0xb4bccb,
-    text_dim: 0x858fa3,
-    accent: 0x3b82f6,
-    accent_hover: 0x60a5fa,
+    text_dim: 0x95a3b9,
+    accent: 0x2769dc,
+    accent_hover: 0x3379ec,
     accent_active: 0x2563eb,
     accent_text: 0x74b3ff,
     accent_bg: 0x3b82f62b,
@@ -83,37 +86,37 @@ const DARK: Palette = Palette {
     search_hit: 0xf59e0b66,
     secondary_hover: 0x3c4252,
     secondary_active: 0x464d60,
-    scrollbar: 0x1c1f2600,
+    scrollbar: 0x10141b00,
     scrollbar_thumb: 0x6b768c66,
     scrollbar_thumb_hover: 0x8e9bb599,
 };
 
 const LIGHT: Palette = Palette {
-    canvas: 0xf4f6fa,
-    chrome: 0xe8edf5,
-    sidebar: 0xedf1f7,
+    canvas: 0xffffff,
+    chrome: 0xe9edf3,
+    sidebar: 0xf4f6fa,
     surface: 0xffffff,
     input_bg: 0xffffff,
-    elevated: 0xe2e8f2,
-    selected: 0xdbeafe,
-    border: 0xc5d0e2,
-    border_subtle: 0xdbe2ee,
+    elevated: 0xedf2f8,
+    selected: 0xe2edff,
+    border: 0xd4dbe5,
+    border_subtle: 0xe1e6ee,
     text: 0x161d29,
     text_muted: 0x4b5a70,
-    text_dim: 0x78869b,
+    text_dim: 0x64748b,
     accent: 0x2563eb,
     accent_hover: 0x1d4ed8,
     accent_active: 0x1e40af,
     accent_text: 0x2563eb,
     accent_bg: 0x2563eb1a,
     accent_border: 0x2563eb55,
-    success: 0x16a34a,
+    success: 0x137641,
     success_text: 0x15803d,
     success_bg: 0x16a34a1a,
     success_border: 0x16a34a4d,
-    info: 0x0284c7,
+    info: 0x03689b,
     info_bg: 0x0284c71a,
-    warn: 0xd97706,
+    warn: 0x925400,
     warn_bg: 0xd977061a,
     danger: 0xdc2626,
     danger_bg: 0xdc262617,
@@ -122,19 +125,23 @@ const LIGHT: Palette = Palette {
     search_hit: 0xf59e0b66,
     secondary_hover: 0xd6dfec,
     secondary_active: 0xc8d3e4,
-    scrollbar: 0xf4f6fa00,
+    scrollbar: 0xffffff00,
     scrollbar_thumb: 0x94a3b877,
     scrollbar_thumb_hover: 0x64748baa,
 };
 
-static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+static LIGHT_MODE: AtomicBool = AtomicBool::new(true);
 
 pub fn is_light() -> bool {
     LIGHT_MODE.load(Ordering::Relaxed)
 }
 
 pub fn p() -> &'static Palette {
-    if is_light() { &LIGHT } else { &DARK }
+    palette(is_light())
+}
+
+pub fn palette(light: bool) -> &'static Palette {
+    if light { &LIGHT } else { &DARK }
 }
 
 fn preference_path() -> Option<std::path::PathBuf> {
@@ -143,22 +150,56 @@ fn preference_path() -> Option<std::path::PathBuf> {
         .map(|d| d.join("theme"))
 }
 
+fn prefers_light(value: Option<&str>) -> bool {
+    !value.is_some_and(|s| s.trim().eq_ignore_ascii_case("dark"))
+}
+
 pub fn load_preference() -> bool {
-    preference_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("light"))
+    let value = preference_path().and_then(|path| std::fs::read_to_string(path).ok());
+    prefers_light(value.as_deref())
 }
 
-pub fn set_light(light: bool, cx: &mut App) {
-    LIGHT_MODE.store(light, Ordering::Relaxed);
-    if let Some(path) = preference_path() {
-        let _ = std::fs::write(path, if light { "light\n" } else { "dark\n" });
+pub fn terminal_background() -> u32 {
+    if is_light() {
+        LIGHT.canvas
+    } else {
+        protocol::BACKGROUND
     }
-    apply_current(cx);
 }
 
-pub fn toggle(cx: &mut App) {
-    set_light(!is_light(), cx);
+// The host resolves ANSI colours for a dark canvas. Only adapt text on the
+// default canvas; applications that paint their own background keep both colours.
+pub fn light_terminal_ink(fg: u32) -> u32 {
+    match fg {
+        0xdce6f1 => LIGHT.text,
+        0xffffff => 0x101828,
+        0xf07886 | 0xff99a2 => 0xb42335,
+        0x5edbb1 | 0x92ecc2 => 0x08734b,
+        0xecc176 | 0xffdf9a => 0x935700,
+        0x7bacff | 0x9fc4ff => 0x1d4ed8,
+        0xc8a1ff | 0xd8baff => 0x7535b8,
+        0x5ecbe1 | 0x88e6f1 => 0x006a7a,
+        0x8295ad => 0x52627b,
+        0x0000ff => 0x1d4ed8,
+        _ => {
+            let [_, r, g, b] = fg.to_be_bytes();
+            let luma = (299 * r as u32 + 587 * g as u32 + 114 * b as u32) / 1000;
+            if luma <= 108 {
+                return fg;
+            }
+            let dim = |v: u8| (v as u32 * 108 / luma) as u8;
+            u32::from_be_bytes([0, dim(r), dim(g), dim(b)])
+        }
+    }
+}
+
+pub fn set_light(light: bool, cx: &mut App) -> Result<(), &'static str> {
+    let path = preference_path().ok_or("无法定位设置目录。")?;
+    std::fs::write(path, if light { "light\n" } else { "dark\n" })
+        .map_err(|_| "主题未保存，请检查目录权限。")?;
+    LIGHT_MODE.store(light, Ordering::Relaxed);
+    apply_current(cx);
+    Ok(())
 }
 
 fn hsla(hex: u32) -> Hsla {
@@ -190,11 +231,11 @@ fn apply_current(cx: &mut App) {
     if cfg!(windows) {
         theme.font_family = "Microsoft YaHei UI".into();
     }
-    theme.font_size = px(13.5);
+    theme.font_size = px(14.);
     theme.mono_font_family = MONO.into();
     theme.mono_font_size = px(13.);
-    theme.radius = px(7.);
-    theme.radius_lg = px(10.);
+    theme.radius = px(6.);
+    theme.radius_lg = px(8.);
 
     let c = &mut theme.colors;
     c.background = hsla(p.input_bg);
@@ -227,8 +268,8 @@ fn apply_current(cx: &mut App) {
 
 pub fn dot(color: u32) -> Div {
     div()
-        .w(px(7.))
-        .h(px(7.))
+        .w(px(6.))
+        .h(px(6.))
         .rounded_full()
         .flex_shrink_0()
         .bg(rgb(color))
@@ -249,7 +290,7 @@ pub fn pill(label: impl Into<gpui::SharedString>, fg: u32, bg: u32) -> Div {
 pub fn chip(label: impl Into<gpui::SharedString>, fg: u32) -> Div {
     let p = p();
     div()
-        .px(px(7.))
+        .px(px(6.))
         .py(px(2.))
         .rounded_md()
         .text_xs()
@@ -282,33 +323,6 @@ pub fn section_label(label: &'static str) -> Div {
         .child(label)
 }
 
-pub fn monogram(name: &str) -> String {
-    let mut chars = name.trim().chars().filter(|c| !c.is_whitespace());
-    let first = chars.next().unwrap_or('S');
-    let second = chars.next();
-    match second {
-        Some(c) if first.is_ascii() && c.is_ascii() => {
-            format!("{}{}", first.to_ascii_uppercase(), c.to_ascii_uppercase())
-        }
-        _ => first.to_uppercase().collect(),
-    }
-}
-
-/// Deterministic vivid badge palette (fg, bg_rgba, border_rgba) for host cards.
-pub fn badge_tone(seed: &str) -> (u32, u32, u32) {
-    const TONES: [(u32, u32, u32); 5] = [
-        (0xffffff, 0x2563ebff, 0x60a5fa80), // blue
-        (0xffffff, 0x059669ff, 0x34d39980), // emerald
-        (0xffffff, 0xea580cff, 0xfb923c80), // orange
-        (0xffffff, 0x7c3aedff, 0xa78bfa80), // violet
-        (0xffffff, 0x0284c7ff, 0x38bdf880), // sky
-    ];
-    let hash = seed.bytes().fold(0usize, |acc, b| {
-        acc.wrapping_mul(31).wrapping_add(b as usize)
-    });
-    TONES[hash % TONES.len()]
-}
-
 pub fn section_card() -> Div {
     let p = p();
     div()
@@ -320,6 +334,20 @@ pub fn section_card() -> Div {
         .flex()
         .flex_col()
         .gap_3()
+}
+
+pub fn scrim() -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(if is_light() { 0x0f172a52 } else { 0x00000080 }))
+        .text_color(rgb(p().text))
 }
 
 pub fn card_chrome(width: f32) -> Div {
@@ -351,5 +379,50 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{value:.0} {}", UNITS[unit])
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+pub fn nav_item(
+    id: &'static str,
+    icon: &'static str,
+    name: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    let p = p();
+    let fg = if active { p.accent_text } else { p.text_muted };
+    div()
+        .id(id)
+        .h(px(36.))
+        .px_3()
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .gap_3()
+        .cursor_pointer()
+        .bg(rgb(if active { p.selected } else { p.sidebar }))
+        .hover(move |s| s.bg(rgb(if active { p.selected } else { p.elevated })))
+        .text_size(px(14.))
+        .text_color(rgb(fg))
+        .child(crate::icons::icon(icon, 16., fg))
+        .child(div().flex_1().child(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_is_light_unless_dark_was_selected() {
+        for value in [None, Some(""), Some("light"), Some("invalid")] {
+            assert!(prefers_light(value));
+        }
+        assert!(!prefers_light(Some(" DARK\r\n")));
+    }
+    #[test]
+    fn terminal_ink_keeps_dark_text_and_adapts_bright_text() {
+        assert_eq!(light_terminal_ink(0xdce6f1), LIGHT.text);
+        assert_eq!(light_terminal_ink(0x112233), 0x112233);
+        assert_ne!(light_terminal_ink(0xffff00), 0xffff00);
+        assert_ne!(light_terminal_ink(0xffffff), LIGHT.canvas);
     }
 }

@@ -289,18 +289,18 @@ impl EasyCatty {
             .book
             .import_entries
             .iter()
-            .filter(|e| e.selected && !e.already_saved && e.pin.is_some() && !e.user.is_empty())
+            .filter(|e| e.selected && !e.already_saved && !e.user.is_empty())
             .cloned()
             .collect();
         if selected.is_empty() {
-            self.error = Some("请先勾选带有可信指纹和用户名的主机。");
+            self.error = Some("请先勾选带有用户名的主机。");
             cx.notify();
             return;
         }
         let mut imported = 0usize;
         let mut failed = 0usize;
         for item in selected {
-            let Some(pin) = item.pin else { continue };
+            let pin = item.pin.unwrap_or_default();
             let host = library::Host {
                 id: 0,
                 name: item.name,
@@ -339,11 +339,11 @@ impl EasyCatty {
         let entries = &self.book.import_entries;
         let ready = entries
             .iter()
-            .filter(|e| !e.already_saved && e.pin.is_some() && !e.user.is_empty())
+            .filter(|e| !e.already_saved && !e.user.is_empty())
             .count();
         let chosen = entries
             .iter()
-            .filter(|e| e.selected && !e.already_saved && e.pin.is_some() && !e.user.is_empty())
+            .filter(|e| e.selected && !e.already_saved && !e.user.is_empty())
             .count();
         let source = self
             .book
@@ -381,7 +381,7 @@ impl EasyCatty {
             );
         } else {
             for (idx, item) in entries.iter().enumerate() {
-                let can_batch = !item.already_saved && item.pin.is_some() && !item.user.is_empty();
+                let can_batch = !item.already_saved && !item.user.is_empty();
                 let user_label = if item.user.is_empty() {
                     "<未指定用户>"
                 } else {
@@ -442,7 +442,7 @@ impl EasyCatty {
                                         })
                                         .when(!item.already_saved && item.pin.is_none(), |r| {
                                             r.child(theme::pill(
-                                                "需核对指纹",
+                                                "首次连接确认指纹",
                                                 theme::p().warn,
                                                 theme::p().warn_bg,
                                             ))

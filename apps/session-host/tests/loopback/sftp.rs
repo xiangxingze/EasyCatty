@@ -14,7 +14,7 @@ use std::{
 pub struct Sandbox {
     pub root: PathBuf,
     pub listed: bool,
-    pub file: Option<fs::File>,
+    pub files: HashMap<Vec<u8>, fs::File>,
     pub cut: Option<std::sync::Arc<std::net::TcpStream>>,
 }
 
@@ -73,6 +73,9 @@ impl russh_sftp::server::Handler for Sandbox {
         _: FileAttributes,
     ) -> Result<Handle, StatusCode> {
         if flags.contains(OpenFlags::WRITE)
+            && !(path.starts_with("/resume/")
+                && flags.bits() == OpenFlags::WRITE.bits()
+                && path.ends_with(".part"))
             && (!flags.contains(OpenFlags::CREATE | OpenFlags::EXCLUDE) || !path.ends_with(".part"))
         {
             return Err(StatusCode::PermissionDenied);
@@ -81,7 +84,8 @@ impl russh_sftp::server::Handler for Sandbox {
             return Err(StatusCode::PermissionDenied);
         }
         let opts: fs::OpenOptions = flags.into();
-        self.file = Some(
+        self.files.insert(
+            path.as_bytes().to_vec(),
             opts.open(self.path(&path)?)
                 .map_err(|_| StatusCode::PermissionDenied)?,
         );
@@ -97,10 +101,21 @@ impl russh_sftp::server::Handler for Sandbox {
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusCode> {
+        if handle.as_bytes().starts_with(b"/resume/") {
+            if self.root.join("interrupt").exists() && offset >= 262144 {
+                return Err(StatusCode::ConnectionLost);
+            }
+            if self.root.join("resume-only").exists() && offset == 0 {
+                return Err(StatusCode::Failure);
+            }
+        }
         if handle.as_bytes().starts_with(b"/slow/") {
             tokio::time::sleep(std::time::Duration::from_millis(16)).await;
         }
-        let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
+        let f = self
+            .files
+            .get_mut(handle.as_bytes())
+            .ok_or(StatusCode::Failure)?;
         f.seek(SeekFrom::Start(offset))
             .map_err(|_| StatusCode::Failure)?;
         let mut data = vec![0; len.min(262144) as usize];
@@ -118,6 +133,14 @@ impl russh_sftp::server::Handler for Sandbox {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, StatusCode> {
+        if handle.as_bytes().starts_with(b"/resume/") {
+            if self.root.join("interrupt").exists() && offset >= 262144 {
+                return Err(StatusCode::ConnectionLost);
+            }
+            if self.root.join("resume-only").exists() && offset == 0 {
+                return Err(StatusCode::Failure);
+            }
+        }
         if handle.as_bytes().starts_with(b"/slow/") {
             tokio::time::sleep(std::time::Duration::from_millis(16)).await;
         }
@@ -135,7 +158,10 @@ impl russh_sftp::server::Handler for Sandbox {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             return Err(StatusCode::ConnectionLost);
         }
-        let f = self.file.as_mut().ok_or(StatusCode::Failure)?;
+        let f = self
+            .files
+            .get_mut(handle.as_bytes())
+            .ok_or(StatusCode::Failure)?;
         f.seek(SeekFrom::Start(offset))
             .map_err(|_| StatusCode::Failure)?;
         f.write_all(&data).map_err(|_| StatusCode::Failure)?;
@@ -174,6 +200,34 @@ impl russh_sftp::server::Handler for Sandbox {
             id,
             files: vec![File::dummy(path)],
         })
+    }
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        if path.starts_with("/待复制") && attrs.permissions == Some(0o750) && attrs.size.is_none()
+        {
+            fs::write(
+                self.root.join(format!("mode-{}", path.replace('/', "_"))),
+                b"750",
+            )
+            .unwrap();
+            return Ok(ok(id));
+        }
+        if path != "/draft.part"
+            || !self.path(&path)?.is_file()
+            || attrs.permissions != Some(0o640)
+            || attrs.size.is_some()
+        {
+            return Err(StatusCode::PermissionDenied);
+        }
+        Ok(ok(id))
+    }
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, StatusCode> {
+        fs::remove_dir(self.path(&path)?).map_err(|_| StatusCode::Failure)?;
+        Ok(ok(id))
     }
     async fn mkdir(
         &mut self,
@@ -214,8 +268,8 @@ impl russh_sftp::server::Handler for Sandbox {
         }
         Ok(Name { id, files })
     }
-    async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, StatusCode> {
-        self.file = None;
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
+        self.files.remove(handle.as_bytes());
         Ok(ok(id))
     }
 }

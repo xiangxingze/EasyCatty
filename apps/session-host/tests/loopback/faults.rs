@@ -31,6 +31,8 @@ pub async fn run(p: &mut NamedPipeClient) {
             fs::write(&dest, b"original").unwrap();
         }
         let plan = Plan {
+            options: Default::default(),
+            dir: false,
             from,
             local: local.to_str().unwrap().into(),
             remote: format!("/{folder}"),

@@ -80,7 +80,7 @@ impl Icon {
                 uID: 1,
                 uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
                 uCallbackMessage: ICON,
-                hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+                hIcon: LoadIconW(class.hInstance, 1 as *const u16),
                 ..Default::default()
             };
             for (slot, c) in data

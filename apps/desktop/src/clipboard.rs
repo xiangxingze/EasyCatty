@@ -54,7 +54,7 @@ impl Selection {
         Some((bytes, cols))
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         self.frame
             .lines
             .iter()

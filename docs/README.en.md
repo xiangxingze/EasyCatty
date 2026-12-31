@@ -38,7 +38,7 @@ Compare logs from two servers, edit a configuration file and upload your changes
 
 ## Read logs and edit files side by side
 
-Suppose `web-01` and `web-02` serve the same site, but only one has a new configuration. Open both sessions in a split view and compare the logs. Once you spot the difference, open the SFTP sidebar for that host and edit `site.conf` without leaving the terminal.
+Suppose `web-01` and `web-02` serve the same site, but only one has a new configuration. Open both sessions in a split view and compare the logs. Once you spot the difference, open **终端目录** (remote files) for that host and edit `site.conf` without leaving the terminal.
 
 ### Hosts and terminals
 
@@ -48,7 +48,7 @@ Suppose `web-01` and `web-02` serve the same site, but only one has a new config
 
 ### Files alongside the shell
 
-- The SFTP sidebar reuses the active SSH connection. Browse the remote directory above the local folder, and edit remote UTF-8 text files up to 512 KiB.
+- The file sidebar reuses the active SSH connection. Open the transfer view to browse local and remote folders side by side, or edit remote UTF-8 text files up to 512 KiB.
 - Upload or download files, track progress, cancel a transfer or retry a failed one. Existing files are not overwritten by default.
 
 ### Close the window, keep the shell
@@ -73,8 +73,8 @@ cargo build --locked -p desktop -p session-host --bins
 Keep `desktop.exe` and `session-host.exe` from the same build together.
 
 - **No server handy?** Choose **本地终端** (Local terminal) to open PowerShell and try split panes and terminal search.
-- **Connect to a test server.** Choose **快速连接** (Quick connect). Enter the host, port, username and independently verified SHA256 host key fingerprint. Select **核对指纹并连接** and sign in.
-- **Transfer a file.** Open **SFTP** on a host that supports it. Open a folder on each side and try uploading and downloading a small test file.
+- **Connect to a test server.** Choose **快速连接** (Quick connect). Enter the host, port, username and password. On first connection, verify the displayed host key fingerprint through a trusted channel before continuing.
+- **Transfer a file.** Drag a local file into **终端目录** to upload it. Select a remote file and choose **下载** to download it.
 
 <details>
 <summary>How can I tell whether this is the same shell?</summary>
@@ -93,7 +93,7 @@ Try the split view and file sidebar at 150% display scaling. Can you read the fu
 
 [Report a bug](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) · [Suggest a change](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml) · [Pick a first task](../CONTRIBUTING.md#first-task) · [Help maintain a module](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)
 
-We're exploring how to find the right host among many tabs, surface host metrics without crowding the terminal and make AI-suggested commands easy to review. **Host monitoring and an AI assistant are not part of the current public source.**
+We're exploring how to find the right host among many tabs, surface host metrics without crowding the terminal and make AI-suggested commands easy to review. The repository includes [host monitoring](../apps/desktop/src/monitor.rs) and the [AI assistant](../apps/desktop/src/ai.rs). The assistant and local performance counters currently require Windows.
 
 The [GPUI desktop](../apps/desktop/src) and [session host](../apps/session-host/src) communicate through [local named pipes](../crates/protocol/src/pipe.rs). To test 20 desktop replacements offline, run `cargo test --locked -p session-host --test reattach`. See the [contribution guide](../CONTRIBUTING.md#checks) for more checks. Redact all identifying information before posting examples.
 
@@ -114,7 +114,7 @@ The [GPUI desktop](../apps/desktop/src) and [session host](../apps/session-host/
 
 In [one local benchmark](ssh-300.png), a development build of the Windows background process established 300 loopback SSH connections **sequentially** in 5.646 s. All stayed connected for 75.963 s. Every session returned its own marker both before and after 65 s of idle time: **600/600 correct replies**.
 
-This short Debug run used an echo server and a headless client. It did not measure GUI performance, WAN latency, SFTP throughput or long-term stability. The 300-session harness is not included. For the repository's 10-session loopback test, run `cargo test --locked -p session-host --test workspace`.
+This short Debug run used an echo server and a headless client. It did not measure GUI performance, WAN latency, SFTP throughput or long-term stability. The [300-session Windows harness](../apps/session-host/examples/hold_300.rs) is included. For the repository's 10-session loopback test, run `cargo test --locked -p session-host --test workspace`.
 
 </details>
 
