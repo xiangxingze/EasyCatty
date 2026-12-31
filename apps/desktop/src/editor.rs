@@ -12,6 +12,7 @@ pub struct RemoteEditor {
     pub loading: bool,
     pub saving: bool,
     pub dirty: bool,
+    discard: bool,
     pub saved: bool,
     pub error: Option<&'static str>,
     pub text: Entity<InputState>,
@@ -41,6 +42,7 @@ impl EasyCatty {
                     && !ed.loading
                 {
                     ed.dirty = true;
+                    ed.discard = false;
                     ed.saved = false;
                     ed.error = None;
                     cx.notify();
@@ -56,6 +58,7 @@ impl EasyCatty {
             loading: true,
             saving: false,
             dirty: false,
+            discard: false,
             saved: false,
             error: None,
             text,
@@ -142,6 +145,7 @@ impl EasyCatty {
             if let Some(ed) = &mut self.editor {
                 ed.ticket = ticket;
                 ed.saving = true;
+                ed.discard = false;
                 ed.saved = false;
                 ed.error = None;
             }
@@ -178,8 +182,20 @@ impl EasyCatty {
     }
 
     pub fn close_remote_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ed) = &mut self.editor {
+            if ed.saving {
+                return;
+            }
+            if ed.dirty && !ed.discard {
+                ed.discard = true;
+                cx.notify();
+                return;
+            }
+        }
         self.editor = None;
-        self.focus.focus(window);
+        if !self.transfer_view {
+            self.focus.focus(window);
+        }
         cx.notify();
     }
 
@@ -206,7 +222,7 @@ impl EasyCatty {
         let card = div()
             .w(px(920.))
             .max_w_full()
-            .h(px(620.))
+            .h_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -237,7 +253,13 @@ impl EasyCatty {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::p().text))
                                     .truncate()
-                                    .child(ed.path.clone()),
+                                    .child(format!(
+                                        "{}  ·  {}",
+                                        self.current()
+                                            .map(|t| self.tab_name(t))
+                                            .unwrap_or_default(),
+                                        ed.path
+                                    )),
                             )
                             .child(theme::pill("原子写回", theme::p().info, theme::p().info_bg))
                             .child(theme::pill(status_text, status_fg, status_bg)),
@@ -262,20 +284,47 @@ impl EasyCatty {
                             .child(
                                 Button::new("editor-close")
                                     .small()
-                                    .label("返回终端")
+                                    .disabled(ed.saving)
+                                    .label(if ed.discard {
+                                        "确认放弃修改"
+                                    } else if self.files_visible() {
+                                        "返回文件"
+                                    } else {
+                                        "返回终端"
+                                    })
                                     .on_click(cx.listener(|ui, _, w, cx| {
                                         ui.close_remote_editor(w, cx);
                                     })),
                             ),
                     ),
             )
+            .when(ed.discard, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .child("返回将丢失未保存的修改。")
+                        .child(
+                            Button::new("continue-edit")
+                                .small()
+                                .label("继续编辑")
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    if let Some(ed) = &mut ui.editor {
+                                        ed.discard = false;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when_some(ed.error, |col, err| col.child(theme::alert(err)))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .font_family("Consolas")
-                    .child(Input::new(&ed.text).h_full()),
+                div().flex_1().min_h_0().font_family("Consolas").child(
+                    Input::new(&ed.text)
+                        .disabled(ed.loading || ed.saving)
+                        .h_full(),
+                ),
             )
             .child(
                 div()

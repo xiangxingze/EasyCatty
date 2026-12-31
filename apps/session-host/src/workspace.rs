@@ -8,6 +8,53 @@ use tokio::{
     time,
 };
 
+struct Pending {
+    connection: Connection,
+    handshake: ssh::Handshake,
+    jump: bool,
+    jump_handle: Option<Arc<russh::client::Handle<ssh::ServerPin>>>,
+}
+
+impl Pending {
+    fn target(&mut self) -> &mut protocol::Target {
+        if self.jump {
+            self.connection.jump.as_mut().expect("pending jump")
+        } else {
+            &mut self.connection.target
+        }
+    }
+
+    fn prompt(&mut self) -> Update {
+        let mut target = self.target().clone();
+        if let Some(key) = self.handshake.unconfirmed() {
+            target.pin = key.to_owned();
+            Update::HostKey {
+                target,
+                jump: self.jump,
+            }
+        } else if self.jump {
+            Update::JumpPassword(target)
+        } else {
+            Update::Password
+        }
+    }
+
+    fn confirm(&mut self, target: protocol::Target, jump: bool) -> bool {
+        let Update::HostKey {
+            target: expected,
+            jump: stage,
+        } = self.prompt()
+        else {
+            return false;
+        };
+        if stage != jump || target != expected || !self.handshake.confirm(&target.pin) {
+            return false;
+        }
+        *self.target() = target;
+        true
+    }
+}
+
 struct Session {
     tab: Tab,
     screen: SharedTerminal,
@@ -26,7 +73,8 @@ impl Drop for Session {
 pub struct Workspace {
     sessions: Vec<Session>,
     active: Option<SessionId>,
-    watched: Option<SessionId>,
+    last_active: Option<SessionId>,
+    split: Option<protocol::Split>,
     next: SessionId,
     transfers: crate::transfer::Queue,
     tunnels: crate::tunnels::Manager,
@@ -57,9 +105,23 @@ impl Workspace {
         present
     }
 
-    pub fn watch(&mut self, id: Option<SessionId>) {
-        self.watched =
-            id.filter(|&w| Some(w) != self.active && self.sessions.iter().any(|s| s.tab.id == w));
+    pub fn resume(&mut self) {
+        if self.active.is_none() {
+            let candidate = self
+                .last_active
+                .filter(|id| self.sessions.iter().any(|s| s.tab.id == *id))
+                .or_else(|| self.sessions.last().map(|s| s.tab.id));
+            self.active = candidate;
+        }
+    }
+
+    fn set_split(&mut self, split: Option<protocol::Split>) {
+        self.split = split.filter(|pair| {
+            self.active.and_then(|id| pair.other(id)).is_some()
+                && [pair.first, pair.second]
+                    .iter()
+                    .all(|id| self.sessions.iter().any(|s| s.tab.id == *id))
+        });
     }
 
     fn current(&self) -> Option<&Session> {
@@ -67,9 +129,8 @@ impl Workspace {
     }
 
     fn watched_session(&self) -> Option<&Session> {
-        self.watched
-            .filter(|&id| Some(id) != self.active)
-            .and_then(|id| self.sessions.iter().find(|s| s.tab.id == id))
+        let id = self.split?.other(self.active?)?;
+        self.sessions.iter().find(|s| s.tab.id == id)
     }
 
     fn open(&mut self, connected: Option<(Connection, ssh::Session)>) {
@@ -130,17 +191,19 @@ impl Workspace {
     fn close(&mut self, id: SessionId) {
         self.tunnels.stop_for_session(id);
         self.metrics.lock().unwrap().remove(id);
-        if self.watched == Some(id) {
-            self.watched = None;
+        let sibling = self.split.and_then(|pair| pair.other(id));
+        if sibling.is_some() {
+            self.split = None;
         }
         if let Some(i) = self.sessions.iter().position(|s| s.tab.id == id) {
             self.sessions.remove(i);
             if self.active == Some(id) {
-                self.active = self
-                    .sessions
-                    .get(i)
-                    .or_else(|| self.sessions.last())
-                    .map(|s| s.tab.id);
+                self.active = sibling.or_else(|| {
+                    self.sessions
+                        .get(i)
+                        .or_else(|| self.sessions.last())
+                        .map(|s| s.tab.id)
+                });
             }
         }
     }
@@ -184,19 +247,13 @@ impl Workspace {
             let mut tick = time::interval(Duration::from_millis(16));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             // An unauthenticated connection belongs only to this UI attachment.
-            enum Pending {
-                Jump {
-                    connection: Connection,
-                    verified: ssh::Verified,
-                },
-                Target {
-                    connection: Connection,
-                    verified: ssh::Verified,
-                    jump_handle: Option<Arc<russh::client::Handle<ssh::ServerPin>>>,
-                },
-            }
             let mut pending: Option<Pending> = None;
             let mut folders = tokio::task::JoinSet::<Update>::new();
+            // A new UI receives the live pair before its first layout and frames.
+            // No hostnames, credentials or process-local IDs are written to disk.
+            if let Some(pair) = self.split {
+                protocol::send(&mut writer, &Update::RestoreSplit(pair)).await?;
+            }
             let mut layout = true;
             let mut progress = time::interval(Duration::from_millis(200));
             progress.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -456,13 +513,29 @@ impl Workspace {
                             });
                         let result = match target {
                             Some((target, link)) => {
-                                self.transfers.start(id, target, link, plan, overwrite)
+                                let peer = plan.options.peer.and_then(|other| {
+                                    self.sessions
+                                        .iter()
+                                        .find(|s| s.tab.id == other && other != id && s.tab.online)
+                                        .and_then(|s| {
+                                            Some((
+                                                s.tab.connection.as_ref()?.target.clone(),
+                                                s.transport.clone()?,
+                                            ))
+                                        })
+                                });
+                                self.transfers
+                                    .start(id, target, link, plan, overwrite, peer)
                             }
                             None => Err(protocol::files::Problem::Disconnected),
                         };
                         if let Err(error) = result {
                             protocol::send(&mut writer, &Update::FileError(error)).await?;
                         }
+                        progress.reset_immediately();
+                    }
+                    Request::PauseTransfer(id, paused) => {
+                        self.transfers.pause(id, paused);
                         progress.reset_immediately();
                     }
                     Request::CancelTransfer(id) => {
@@ -492,21 +565,20 @@ impl Workspace {
                     }
                     Request::New => {
                         pending = None;
+                        if self.active.is_some() {
+                            self.last_active = self.active;
+                        }
                         self.active = None;
-                        self.watched = None;
                         layout = true;
                     }
                     Request::Select(id) => {
                         if self.select(id) {
                             pending = None;
-                            if self.watched == Some(id) {
-                                self.watched = None;
-                            }
                         }
                         layout = true;
                     }
-                    Request::Watch(opt) => {
-                        self.watch(opt);
+                    Request::SetSplit(pair) => {
+                        self.set_split(pair);
                         if let Some(s) = self.watched_session() {
                             let frame = s.screen.lock().await.snapshot(true).unwrap();
                             protocol::send(&mut writer, &Update::Frame(s.tab.id, frame)).await?;
@@ -533,7 +605,7 @@ impl Workspace {
                         layout = true;
                     }
                     Request::Connect(connection) if self.active.is_none() && pending.is_none() => {
-                        if let Some(jump) = connection.jump.clone() {
+                        let (result, jump) = if let Some(target) = connection.jump.clone() {
                             let reuse = self
                                 .sessions
                                 .iter()
@@ -542,103 +614,89 @@ impl Workspace {
                                         && s.tab
                                             .connection
                                             .as_ref()
-                                            .is_some_and(|c| c.target == jump)
+                                            .is_some_and(|c| c.target == target)
                                 })
                                 .and_then(|s| s.transport.clone());
                             if let Some(transport) = reuse {
-                                match ssh::Verified::connect_via(
-                                    &transport,
-                                    connection.target.clone(),
-                                )
-                                .await
-                                {
-                                    Ok(verified) => {
-                                        pending = Some(Pending::Target {
-                                            connection,
-                                            verified,
-                                            jump_handle: None,
-                                        });
-                                        protocol::send(&mut writer, &Update::Password).await?;
-                                    }
-                                    Err(e) => {
-                                        protocol::send(&mut writer, &Update::Form(Some(e))).await?
-                                    }
-                                }
-                            } else {
-                                match ssh::Verified::connect(jump.clone()).await {
-                                    Ok(verified) => {
-                                        pending = Some(Pending::Jump {
-                                            connection,
-                                            verified,
-                                        });
-                                        protocol::send(&mut writer, &Update::JumpPassword(jump))
-                                            .await?;
-                                    }
-                                    Err(e) => {
-                                        protocol::send(&mut writer, &Update::Form(Some(e))).await?
-                                    }
-                                }
-                            }
-                        } else {
-                            match ssh::Verified::connect(connection.target.clone()).await {
-                                Ok(verified) => {
-                                    pending = Some(Pending::Target {
-                                        connection,
-                                        verified,
-                                        jump_handle: None,
-                                    });
-                                    protocol::send(&mut writer, &Update::Password).await?;
-                                }
-                                Err(e) => {
-                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?
-                                }
-                            }
-                        }
-                    }
-                    Request::Authenticate(credential) => {
-                        match pending.take().ok_or(io::ErrorKind::InvalidData)? {
-                            Pending::Jump {
-                                connection,
-                                verified,
-                            } => match verified.authenticate_jump(credential).await {
-                                Ok((jump_handle, transport)) => {
-                                    match ssh::Verified::connect_via(
+                                (
+                                    ssh::Handshake::connect_via(
                                         &transport,
                                         connection.target.clone(),
                                     )
-                                    .await
-                                    {
-                                        Ok(target_verified) => {
-                                            pending = Some(Pending::Target {
-                                                connection,
-                                                verified: target_verified,
-                                                jump_handle: Some(jump_handle),
-                                            });
-                                            protocol::send(&mut writer, &Update::Password).await?;
-                                        }
-                                        Err(e) => {
-                                            protocol::send(&mut writer, &Update::Form(Some(e)))
-                                                .await?;
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?;
-                                }
-                            },
-                            Pending::Target {
-                                connection,
-                                verified,
-                                jump_handle,
-                            } => match verified.login_with_jump(credential, jump_handle).await {
+                                    .await,
+                                    false,
+                                )
+                            } else {
+                                (ssh::Handshake::connect(target).await, true)
+                            }
+                        } else {
+                            (
+                                ssh::Handshake::connect(connection.target.clone()).await,
+                                false,
+                            )
+                        };
+                        let prompt = match result {
+                            Ok(handshake) => pending
+                                .insert(Pending {
+                                    connection,
+                                    handshake,
+                                    jump,
+                                    jump_handle: None,
+                                })
+                                .prompt(),
+                            Err(e) => Update::Form(Some(e)),
+                        };
+                        protocol::send(&mut writer, &prompt).await?;
+                    }
+                    Request::TrustHost { target, jump } => {
+                        let p = pending.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+                        let prompt = if p.confirm(target, jump) {
+                            p.prompt()
+                        } else {
+                            pending = None;
+                            Update::Form(Some(protocol::Failure::Untrusted))
+                        };
+                        protocol::send(&mut writer, &prompt).await?;
+                    }
+                    Request::Authenticate(credential) => {
+                        let Pending {
+                            connection,
+                            handshake,
+                            jump,
+                            jump_handle,
+                        } = pending.take().ok_or(io::ErrorKind::InvalidData)?;
+                        if jump {
+                            let result = async {
+                                let (handle, transport) =
+                                    handshake.authenticate_jump(credential).await?;
+                                let handshake = ssh::Handshake::connect_via(
+                                    &transport,
+                                    connection.target.clone(),
+                                )
+                                .await?;
+                                Ok(Pending {
+                                    connection,
+                                    handshake,
+                                    jump: false,
+                                    jump_handle: Some(handle),
+                                })
+                            }
+                            .await;
+                            let prompt = match result {
+                                Ok(next) => pending.insert(next).prompt(),
+                                Err(e) => Update::Form(Some(e)),
+                            };
+                            protocol::send(&mut writer, &prompt).await?;
+                        } else {
+                            match handshake.login_with_jump(credential, jump_handle).await {
                                 Ok(session) => {
                                     self.open(Some((connection, session)));
                                     layout = true;
                                 }
                                 Err(e) => {
-                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?;
+                                    protocol::send(&mut writer, &Update::Form(Some(e))).await?
                                 }
-                            },
+                            }
                         }
                     }
                     Request::Cancel => {
@@ -681,7 +739,9 @@ pub fn exec_local_command(command: &str, max_bytes: usize) -> Result<protocol::E
          $OutputEncoding=[System.Text.UTF8Encoding]::new($false); \
          {command}"
     );
-    let mut cmd = Command::new("powershell.exe");
+    let (powershell, _) =
+        crate::local::system_shells().map_err(|e| format!("无法定位 Windows 系统目录：{e}"))?;
+    let mut cmd = Command::new(powershell);
     cmd.args([
         "-NoLogo",
         "-NoProfile",
@@ -761,17 +821,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watch_tracks_distinct_secondary_session_and_clears_on_close() {
+    async fn split_tracks_focus_pauses_offscreen_and_clears_on_close() {
         let mut ws = Workspace::default();
-        ws.open(None);
-        ws.open(None);
-        assert_eq!(ws.active, Some(2));
-        ws.watch(Some(2));
-        assert_eq!(ws.watched, None);
-        ws.watch(Some(1));
-        assert_eq!(ws.watched, Some(1));
+        for _ in 0..3 {
+            ws.open(None);
+        }
+        let pair = protocol::Split {
+            axis: protocol::SplitAxis::Vertical,
+            first: 3,
+            second: 1,
+        };
+        ws.set_split(Some(protocol::Split { first: 1, ..pair }));
+        assert!(ws.split.is_none());
+        ws.set_split(Some(pair));
+        assert_eq!(ws.watched_session().unwrap().tab.id, 1);
+        ws.select(2);
+        assert!(ws.watched_session().is_none());
+        ws.select(1);
+        assert_eq!(ws.split, Some(pair));
+        assert_eq!(ws.watched_session().unwrap().tab.id, 3);
+        ws.last_active = ws.active.take();
+        ws.resume();
+        assert_eq!(ws.active, Some(1));
         ws.close(1);
-        assert_eq!(ws.watched, None);
+        assert_eq!(ws.active, Some(3));
+        assert!(ws.split.is_none());
+    }
+
+    #[test]
+    fn local_shells_use_absolute_system_paths() {
+        let (powershell, cmd) = crate::local::system_shells().unwrap();
+        assert!(cmd.is_absolute());
+        assert!(
+            cmd.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(r"\system32\cmd.exe")
+        );
+        assert_eq!(
+            powershell,
+            cmd.with_file_name(r"WindowsPowerShell\v1.0\powershell.exe")
+        );
     }
 
     #[test]

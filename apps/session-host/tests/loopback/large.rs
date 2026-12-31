@@ -11,6 +11,8 @@ const NAME: &str = "大 文件.bin";
 
 fn plan(from: Side, dir: &Path) -> Plan {
     Plan {
+        options: Default::default(),
+        dir: false,
         from,
         local: dir.to_str().unwrap().into(),
         remote: "/".into(),

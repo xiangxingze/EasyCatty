@@ -66,7 +66,7 @@ impl server::Handler for Echo {
     async fn pty_request(
         &mut self,
         id: ChannelId,
-        _: &str,
+        term: &str,
         cols: u32,
         rows: u32,
         _: u32,
@@ -74,6 +74,9 @@ impl server::Handler for Echo {
         _: &[(Pty, u32)],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if term != "xterm" {
+            return session.channel_failure(id);
+        }
         assert_eq!(cols, u32::from(Size::INITIAL.cols));
         assert_eq!(rows, u32::from(Size::INITIAL.rows));
         session.channel_success(id)
@@ -84,6 +87,8 @@ impl server::Handler for Echo {
         id: ChannelId,
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        session.xon_xoff_request(id, true)?;
+        session.data(id, b"Welcome\r\n".to_vec())?;
         session.channel_success(id)
     }
 
@@ -173,7 +178,7 @@ async fn handshake(
     trusted: bool,
     auth: Arc<AtomicUsize>,
     public: Option<russh::keys::PublicKey>,
-) -> Result<Verified, russh::Error> {
+) -> Result<Handshake, russh::Error> {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let pin = if trusted {
         key.public_key().fingerprint(HashAlg::Sha256).to_string()
@@ -181,6 +186,7 @@ async fn handshake(
         format!("SHA256:{}", "A".repeat(43))
     };
     let mut config = server::Config::default();
+    config.window_size = 1024;
     config.keys.push(key);
     let (local, peer) = tokio::io::duplex(65536);
     tokio::spawn(async move {
@@ -193,7 +199,8 @@ async fn handshake(
     let (handler, remote_forwards) = ServerPin::new(pin);
     let connection =
         client::connect_stream(Arc::new(client::Config::default()), local, handler).await?;
-    Ok(Verified {
+    Ok(Handshake {
+        unconfirmed: None,
         connection,
         remote_forwards,
         user: "fixture".into(),
@@ -219,12 +226,43 @@ async fn pinned_ssh_opens_one_pty_and_echoes_utf8() {
             .login(Credential::Password("fixture".into()))
             .await
             .unwrap_or_else(|_| panic!("login failed"));
+        assert_eq!(session.initial_output, b"Welcome\r\n");
         session.channel.data_bytes("测试".as_bytes()).await.unwrap();
         let Some(ChannelMsg::Data { data }) = session.channel.wait().await else {
             panic!("no echo")
         };
         assert_eq!(&data[..], "测试".as_bytes());
         assert_eq!(auth.load(Ordering::Relaxed), 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn window_adjust_and_early_output_do_not_replace_the_shell_reply() {
+    timeout(Duration::from_secs(8), async {
+        let mut handshake = handshake(true, Arc::new(AtomicUsize::new(0)), None)
+            .await
+            .unwrap();
+        handshake
+            .authenticate_handle(Credential::Password("fixture".into()))
+            .await
+            .unwrap();
+        let mut channel = handshake.connection.channel_open_session().await.unwrap();
+        // More than half the peer's receive window forces WINDOW_ADJUST before its echo.
+        let sent = vec![b'x'; 768];
+        channel.data_bytes(sent.clone()).await.unwrap();
+        channel.request_shell(true).await.unwrap();
+        let mut early = Vec::new();
+        expect_success(&mut channel, Some(&mut early))
+            .await
+            .unwrap();
+        assert_eq!(early, [sent.as_slice(), b"Welcome\r\n"].concat());
+        channel
+            .request_pty(true, "unsupported", 80, 24, 0, 0, &[])
+            .await
+            .unwrap();
+        assert!(expect_success(&mut channel, None).await.is_err());
     })
     .await
     .unwrap();
@@ -245,6 +283,50 @@ async fn rejected_password_does_not_retry() {
 }
 
 #[tokio::test]
+async fn first_contact_needs_explicit_confirmation_before_any_password() {
+    use std::net::Ipv4Addr;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let mut config = server::Config::default();
+    config.keys.push(key);
+    let config = Arc::new(config);
+    let auth = Arc::new(AtomicUsize::new(0));
+    let target = Target {
+        host: Ipv4Addr::LOCALHOST.to_string(),
+        port: listener.local_addr().unwrap().port(),
+        user: "fixture".into(),
+        pin: String::new(),
+    };
+    for accept in [false, true] {
+        let connecting = tokio::spawn(Handshake::connect(target.clone()));
+        let (sock, _) = listener.accept().await.unwrap();
+        let _server = server::run_stream(config.clone(), sock, Echo::new(auth.clone(), None))
+            .await
+            .unwrap();
+        let mut handshake = connecting.await.unwrap().unwrap();
+        assert_eq!(handshake.unconfirmed(), Some(pin.as_str()));
+        assert_eq!(auth.load(Ordering::Relaxed), 0);
+        assert!(!handshake.confirm("wrong"));
+        if accept {
+            assert!(handshake.confirm(&pin));
+            assert!(!handshake.confirm(&pin));
+        }
+        let result = handshake
+            .login(Credential::Password("fixture".into()))
+            .await;
+        if accept {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Failure::Untrusted)));
+        }
+        assert_eq!(auth.load(Ordering::Relaxed), usize::from(accept));
+    }
+}
+
+#[tokio::test]
 async fn lost_tcp_connection_ends_session_without_relogin() {
     use std::net::{Ipv4Addr, Shutdown};
     use tokio::net::{TcpListener, TcpStream};
@@ -256,7 +338,7 @@ async fn lost_tcp_connection_ends_session_without_relogin() {
         user: "fixture".into(),
         pin: key.public_key().fingerprint(HashAlg::Sha256).to_string(),
     };
-    let connecting = tokio::spawn(Verified::connect(target));
+    let connecting = tokio::spawn(Handshake::connect(target));
     let (sock, _) = listener.accept().await.unwrap();
     let sock = sock.into_std().unwrap();
     let cut = sock.try_clone().unwrap();
@@ -306,7 +388,7 @@ async fn silent_tcp_peer_times_out() {
         user: "fixture".into(),
         pin: format!("SHA256:{}", "A".repeat(43)),
     };
-    let connecting = tokio::spawn(Verified::connect(target));
+    let connecting = tokio::spawn(Handshake::connect(target));
     let (_socket, _) = listener.accept().await.unwrap();
     assert!(matches!(connecting.await.unwrap(), Err(Failure::Timeout)));
 }
@@ -470,17 +552,20 @@ async fn tunnels_local_socks5_remote_and_jump_host_work_end_to_end() {
         }
     });
 
-    let inner_verified = Verified::connect_via(
+    let mut inner_verified = Handshake::connect_via(
         &transport,
         Target {
             host: "127.0.0.1".into(),
             port: inner_port,
             user: "fixture".into(),
-            pin: inner_pin,
+            pin: String::new(),
         },
     )
     .await
     .unwrap_or_else(|e| panic!("connect_via failed: {e:?}"));
+    assert_eq!(inner_verified.unconfirmed(), Some(inner_pin.as_str()));
+    assert_eq!(inner_auth.load(Ordering::Relaxed), 0);
+    assert!(inner_verified.confirm(&inner_pin));
     let mut inner_session = inner_verified
         .login(Credential::Password("fixture".into()))
         .await

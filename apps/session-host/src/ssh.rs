@@ -7,7 +7,7 @@ use russh::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
     time::Duration,
 };
 use tokio::{sync::mpsc, time::timeout};
@@ -16,7 +16,7 @@ type RemoteMap =
     Arc<StdMutex<HashMap<(String, u16), (String, u16, Arc<crate::tunnels::Counters>)>>>;
 
 pub(crate) struct ServerPin {
-    pin: String,
+    pin: Arc<OnceLock<String>>,
     remote_forwards: RemoteMap,
 }
 
@@ -25,7 +25,11 @@ impl ServerPin {
         let remote_forwards = Arc::new(StdMutex::new(HashMap::new()));
         (
             Self {
-                pin,
+                pin: Arc::new(if pin.is_empty() {
+                    OnceLock::new()
+                } else {
+                    OnceLock::from(pin)
+                }),
                 remote_forwards: remote_forwards.clone(),
             },
             remote_forwards,
@@ -40,11 +44,13 @@ impl client::Handler for ServerPin {
         &mut self,
         server: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        // This prototype handles pinned plain keys only. No TOFU or certificate fallback.
-        Ok(
-            matches!(server, PublicKeyOrCertificate::PublicKey { key, .. }
-            if key.fingerprint(HashAlg::Sha256).to_string() == self.pin),
-        )
+        let PublicKeyOrCertificate::PublicKey { key, .. } = server else {
+            return Ok(false);
+        };
+        let presented = key.fingerprint(HashAlg::Sha256).to_string();
+        // Lock rekeys to the first key even while the user is reviewing it.
+        // An unpinned transport is NOT allowed to authenticate yet.
+        Ok(self.pin.get_or_init(|| presented.clone()) == &presented)
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -84,78 +90,88 @@ pub struct Session {
     remote_forwards: RemoteMap,
     _jump: Option<Arc<client::Handle<ServerPin>>>,
     channel: Channel<client::Msg>,
+    initial_output: Vec<u8>,
 }
 
-// Only a verified handshake can be used for password authentication.
-pub struct Verified {
+pub struct Handshake {
+    unconfirmed: Option<String>,
     connection: client::Handle<ServerPin>,
     remote_forwards: RemoteMap,
     user: String,
 }
 
-impl Verified {
+impl Handshake {
+    pub fn unconfirmed(&self) -> Option<&str> {
+        self.unconfirmed.as_deref()
+    }
+
+    pub fn confirm(&mut self, pin: &str) -> bool {
+        if self.unconfirmed() != Some(pin) {
+            return false;
+        }
+        self.unconfirmed = None;
+        true
+    }
+
     pub async fn connect(target: Target) -> Result<Self, Failure> {
-        target.validate().map_err(|_| Failure::Invalid)?;
-        let mut config = client::Config::default();
-        config.keepalive_interval = Some(Duration::from_secs(30));
-        config.keepalive_max = 3;
-        let (handler, remote_forwards) = ServerPin::new(target.pin);
-        let connection = timeout(
-            Duration::from_secs(20),
-            client::connect(
-                Arc::new(config),
-                (target.host.as_str(), target.port),
-                handler,
-            ),
-        )
-        .await
-        .map_err(|_| Failure::Timeout)?
-        .map_err(|err| match err {
-            russh::Error::UnknownKey => Failure::Untrusted,
-            _ => Failure::Unreachable,
-        })?;
-        Ok(Self {
-            connection,
-            remote_forwards,
-            user: target.user,
-        })
+        Self::open(target, None).await
     }
 
     pub async fn connect_via(transport: &Transport, target: Target) -> Result<Self, Failure> {
-        target.validate().map_err(|_| Failure::Invalid)?;
-        let tunnel = timeout(
-            Duration::from_secs(20),
-            transport.open_tcpip(&target.host, target.port, "127.0.0.1", 0),
-        )
-        .await
-        .map_err(|_| Failure::Timeout)?
-        .map_err(|_| Failure::Unreachable)?;
+        Self::open(target, Some(transport)).await
+    }
+
+    async fn open(target: Target, via: Option<&Transport>) -> Result<Self, Failure> {
+        target.validate_profile().map_err(|_| Failure::Invalid)?;
+        let tunnel = if let Some(transport) = via {
+            Some(
+                timeout(
+                    Duration::from_secs(20),
+                    transport.open_tcpip(&target.host, target.port, "127.0.0.1", 0),
+                )
+                .await
+                .map_err(|_| Failure::Timeout)?
+                .map_err(|_| Failure::Unreachable)?,
+            )
+        } else {
+            None
+        };
         let mut config = client::Config::default();
         config.keepalive_interval = Some(Duration::from_secs(30));
         config.keepalive_max = 3;
+        let first_contact = target.pin.is_empty();
         let (handler, remote_forwards) = ServerPin::new(target.pin);
-        let connection = timeout(
-            Duration::from_secs(20),
-            client::connect_stream(Arc::new(config), tunnel.into_stream(), handler),
-        )
+        let observed = handler.pin.clone();
+        let config = Arc::new(config);
+        let connection = timeout(Duration::from_secs(20), async {
+            match tunnel {
+                Some(channel) => {
+                    client::connect_stream(config, channel.into_stream(), handler).await
+                }
+                None => client::connect(config, (target.host.as_str(), target.port), handler).await,
+            }
+        })
         .await
         .map_err(|_| Failure::Timeout)?
         .map_err(|err| match err {
             russh::Error::UnknownKey => Failure::Untrusted,
             _ => Failure::Unreachable,
         })?;
+        let pin = observed.get().ok_or(Failure::Untrusted)?;
         Ok(Self {
+            unconfirmed: first_contact.then(|| pin.clone()),
             connection,
             remote_forwards,
             user: target.user,
         })
     }
 
-    async fn authenticate_handle(
-        connection: &mut client::Handle<ServerPin>,
-        user: String,
-        credential: Credential,
-    ) -> Result<(), Failure> {
+    async fn authenticate_handle(&mut self, credential: Credential) -> Result<(), Failure> {
+        if self.unconfirmed.is_some() {
+            return Err(Failure::Untrusted);
+        }
+        let connection = &mut self.connection;
+        let user = std::mem::take(&mut self.user);
         let result = match credential {
             Credential::Password(password) => {
                 if password.is_empty() || password.len() > 4096 {
@@ -197,7 +213,7 @@ impl Verified {
         credential: Credential,
     ) -> Result<(Arc<client::Handle<ServerPin>>, Transport), Failure> {
         timeout(Duration::from_secs(30), async {
-            Self::authenticate_handle(&mut self.connection, self.user, credential).await?;
+            self.authenticate_handle(credential).await?;
             let handle = Arc::new(self.connection);
             let transport = Transport {
                 handle: Arc::downgrade(&handle),
@@ -220,31 +236,33 @@ impl Verified {
         jump: Option<Arc<client::Handle<ServerPin>>>,
     ) -> Result<Session, Failure> {
         timeout(Duration::from_secs(30), async {
-            Self::authenticate_handle(&mut self.connection, self.user, credential).await?;
+            self.authenticate_handle(credential).await?;
             let mut channel = self
                 .connection
                 .channel_open_session()
                 .await
-                .map_err(|_| Failure::Shell)?;
+                .map_err(|_| Failure::SessionChannel)?;
+            let mut initial_output = Vec::new();
             let size = Size::INITIAL;
             channel
                 .request_pty(true, "xterm", size.cols.into(), size.rows.into(), 0, 0, &[])
                 .await
-                .map_err(|_| Failure::Shell)?;
-            expect_success(&mut channel)
+                .map_err(|_| Failure::Pty)?;
+            expect_success(&mut channel, Some(&mut initial_output))
                 .await
-                .map_err(|_| Failure::Shell)?;
+                .map_err(|_| Failure::Pty)?;
             channel
                 .request_shell(true)
                 .await
                 .map_err(|_| Failure::Shell)?;
-            expect_success(&mut channel)
+            expect_success(&mut channel, Some(&mut initial_output))
                 .await
                 .map_err(|_| Failure::Shell)?;
             Ok(Session {
                 connection: Arc::new(self.connection),
                 remote_forwards: self.remote_forwards,
                 _jump: jump,
+                initial_output,
                 channel,
             })
         })
@@ -355,7 +373,7 @@ impl Transport {
             .request_subsystem(true, "sftp")
             .await
             .map_err(|_| Problem::Unavailable)?;
-        expect_success(&mut channel)
+        expect_success(&mut channel, None)
             .await
             .map_err(|_| Problem::Unavailable)?;
         russh_sftp::client::SftpSession::new(channel.into_stream())
@@ -446,6 +464,9 @@ impl Session {
         screen: SharedTerminal,
         mut input: mpsc::Receiver<Input>,
     ) -> Result<()> {
+        if !self.initial_output.is_empty() {
+            screen.lock().await.feed(&self.initial_output);
+        }
         loop {
             tokio::select! {
                 event = self.channel.wait() => match event {
@@ -474,10 +495,26 @@ impl Session {
     }
 }
 
-async fn expect_success(channel: &mut Channel<client::Msg>) -> Result<()> {
-    match channel.wait().await {
-        Some(ChannelMsg::Success) => Ok(()),
-        _ => bail!("Server did not accept the interactive terminal request"),
+async fn expect_success(
+    channel: &mut Channel<client::Msg>,
+    mut output: Option<&mut Vec<u8>>,
+) -> Result<()> {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            // Flow control may arrive before the reply to PTY, shell or subsystem.
+            Some(ChannelMsg::WindowAdjusted { .. } | ChannelMsg::XonXoff { .. }) => continue,
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                let Some(buf) = output.as_deref_mut() else {
+                    bail!("Unexpected data before subsystem reply");
+                };
+                if buf.len() + data.len() > 256 * 1024 {
+                    bail!("Excessive output before shell reply");
+                }
+                buf.extend_from_slice(&data);
+            }
+            _ => bail!("SSH channel request failed or channel closed"),
+        }
     }
 }
 

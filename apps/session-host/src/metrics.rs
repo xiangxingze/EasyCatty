@@ -24,10 +24,30 @@ awk "NR>2 && \$1 !~ /^lo:/{gsub(/:/,\"\",\$1); print \"@I \" \$1 \" \" \$2 \" \"
 #[derive(Default)]
 pub struct State {
     prev_cpu: HashMap<SessionId, (u64, u64)>,
-    prev_net: HashMap<SessionId, (u64, u64, Instant)>,
+    prev_net: HashMap<SessionId, (Vec<Net>, Instant)>,
 }
 
 impl State {
+    // Compare like interfaces only: a newly connected adapter may already have
+    // gigabytes on its counters. It has no rate until its second observation.
+    fn network_rates(&mut self, id: SessionId, net: &[Net], now: Instant) -> (u64, u64) {
+        let Some((prev, at)) = self.prev_net.insert(id, (net.to_vec(), now)) else {
+            return (0, 0);
+        };
+        let elapsed = now.saturating_duration_since(at).as_secs_f64();
+        if elapsed <= 0.1 {
+            return (0, 0);
+        }
+        let (mut rx, mut tx) = (0u64, 0u64);
+        for nic in net {
+            if let Some(old) = prev.iter().find(|v| v.iface == nic.iface) {
+                rx = rx.saturating_add(nic.rx_bytes.saturating_sub(old.rx_bytes));
+                tx = tx.saturating_add(nic.tx_bytes.saturating_sub(old.tx_bytes));
+            }
+        }
+        ((rx as f64 / elapsed) as u64, (tx as f64 / elapsed) as u64)
+    }
+
     pub fn remove(&mut self, id: SessionId) {
         self.prev_cpu.remove(&id);
         self.prev_net.remove(&id);
@@ -51,8 +71,7 @@ fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
 pub fn parse_linux_probe(
     raw: &str,
     prev_cpu: Option<(u64, u64)>,
-    prev_net: Option<(u64, u64, f64)>,
-) -> Result<(Sample, Option<(u64, u64)>, (u64, u64)), String> {
+) -> Result<(Sample, Option<(u64, u64)>), String> {
     let mut hostname = String::new();
     let mut kernel = String::new();
     let mut uptime_secs = 0u64;
@@ -158,16 +177,6 @@ pub fn parse_linux_probe(
     let mem_used_kb = mem_total_kb.saturating_sub(avail_kb);
     let swap_used_kb = swap_total_kb.saturating_sub(swap_free_kb);
 
-    let total_rx: u64 = net.iter().map(|n| n.rx_bytes).sum();
-    let total_tx: u64 = net.iter().map(|n| n.tx_bytes).sum();
-    let (rx_bps, tx_bps) = match prev_net {
-        Some((prx, ptx, elapsed)) if elapsed > 0.1 => (
-            (total_rx.saturating_sub(prx) as f64 / elapsed) as u64,
-            (total_tx.saturating_sub(ptx) as f64 / elapsed) as u64,
-        ),
-        _ => (0, 0),
-    };
-
     Ok((
         Sample {
             hostname: if hostname.is_empty() {
@@ -186,11 +195,10 @@ pub fn parse_linux_probe(
             swap_used: swap_used_kb.saturating_mul(1024),
             disks,
             net,
-            rx_bps,
-            tx_bps,
+            rx_bps: 0,
+            tx_bps: 0,
         },
         cur_cpu,
-        (total_rx, total_tx),
     ))
 }
 
@@ -201,21 +209,13 @@ pub async fn collect_ssh(
 ) -> Result<Sample, String> {
     let raw = transport.exec_capture(LINUX_PROBE, 64 * 1024).await?;
     let now = Instant::now();
-    let (prev_cpu, prev_net) = {
-        let guard = state.lock().unwrap();
-        let cpu = guard.prev_cpu.get(&id).copied();
-        let net = guard
-            .prev_net
-            .get(&id)
-            .map(|&(rx, tx, t)| (rx, tx, now.saturating_duration_since(t).as_secs_f64()));
-        (cpu, net)
-    };
-    let (sample, cur_cpu, (rx, tx)) = parse_linux_probe(&raw, prev_cpu, prev_net)?;
+    let prev_cpu = state.lock().unwrap().prev_cpu.get(&id).copied();
+    let (mut sample, cur_cpu) = parse_linux_probe(&raw, prev_cpu)?;
     let mut guard = state.lock().unwrap();
     if let Some(cpu) = cur_cpu {
         guard.prev_cpu.insert(id, cpu);
     }
-    guard.prev_net.insert(id, (rx, tx, now));
+    (sample.rx_bps, sample.tx_bps) = guard.network_rates(id, &sample.net, now);
     Ok(sample)
 }
 
@@ -257,6 +257,47 @@ unsafe extern "system" {
         total_bytes: *mut u64,
         total_free: *mut u64,
     ) -> i32;
+}
+
+fn local_interfaces() -> Vec<Net> {
+    use windows_sys::Win32::NetworkManagement::{
+        IpHelper::{
+            FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, MIB_IF_ROW2,
+        },
+        Ndis::IfOperStatusUp,
+    };
+    let mut table = std::ptr::null_mut();
+    // GetIfTable2 owns a variable-length array of NumEntries rows until FreeMibTable.
+    unsafe {
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return Vec::new();
+        }
+        let rows = std::slice::from_raw_parts(
+            std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
+            (*table).NumEntries as usize,
+        );
+        let net = rows
+            .iter()
+            .filter(|row| {
+                row.OperStatus == IfOperStatusUp
+                    && !matches!(row.Type, IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL)
+            })
+            .map(|row| {
+                let len = row
+                    .Alias
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(row.Alias.len());
+                Net {
+                    iface: String::from_utf16_lossy(&row.Alias[..len]),
+                    rx_bytes: row.InOctets,
+                    tx_bytes: row.OutOctets,
+                }
+            })
+            .collect();
+        FreeMibTable(table.cast());
+        net
+    }
 }
 
 pub fn collect_local(id: SessionId, state: Arc<Mutex<State>>) -> Result<Sample, String> {
@@ -343,6 +384,11 @@ pub fn collect_local(id: SessionId, state: Arc<Mutex<State>>) -> Result<Sample, 
         .map(|n| n.get() as u16)
         .unwrap_or(1);
     let uptime_secs = unsafe { GetTickCount64() } / 1000;
+    let net = local_interfaces();
+    let (rx_bps, tx_bps) = state
+        .lock()
+        .unwrap()
+        .network_rates(id, &net, Instant::now());
 
     Ok(Sample {
         hostname: "本机 Windows".into(),
@@ -356,9 +402,9 @@ pub fn collect_local(id: SessionId, state: Arc<Mutex<State>>) -> Result<Sample, 
         swap_total,
         swap_used,
         disks,
-        net: vec![],
-        rx_bps: 0,
-        tx_bps: 0,
+        net,
+        rx_bps,
+        tx_bps,
     })
 }
 
@@ -382,8 +428,7 @@ mod tests {
 @D / 104857600 41943040
 @I eth0 10485760 5242880
 ";
-        let (sample, cpu, net) =
-            parse_linux_probe(raw, Some((500, 400)), Some((8_388_608, 4_194_304, 2.0))).unwrap();
+        let (sample, cpu) = parse_linux_probe(raw, Some((500, 400))).unwrap();
         assert_eq!(sample.hostname, "prod-node-01");
         assert_eq!(sample.cores, 4);
         assert_eq!(sample.uptime_secs, 123_456);
@@ -393,9 +438,33 @@ mod tests {
         assert!((sample.mem_pct() - 75.0).abs() < 0.01);
         assert_eq!(sample.disks.len(), 1);
         assert_eq!(sample.disks[0].mount, "/");
-        assert_eq!(net, (10_485_760, 5_242_880));
-        assert_eq!(sample.rx_bps, 1_048_576);
-        assert_eq!(sample.tx_bps, 524_288);
+        assert_eq!(
+            (sample.net[0].rx_bytes, sample.net[0].tx_bytes),
+            (10_485_760, 5_242_880)
+        );
+        let mut state = State::default();
+        let at = Instant::now();
+        let prev = [Net {
+            iface: "eth0".into(),
+            rx_bytes: 8_388_608,
+            tx_bytes: 4_194_304,
+        }];
+        assert_eq!(state.network_rates(1, &prev, at), (0, 0));
+        let later = at + std::time::Duration::from_secs(2);
+        assert_eq!(
+            state.network_rates(1, &sample.net, later),
+            (1_048_576, 524_288)
+        );
+        assert_eq!(state.network_rates(2, &sample.net, later), (0, 0));
+        let new = [Net {
+            iface: "eth1".into(),
+            rx_bytes: u64::MAX,
+            tx_bytes: 1,
+        }];
+        assert_eq!(
+            state.network_rates(1, &new, later + std::time::Duration::from_secs(2)),
+            (0, 0)
+        );
     }
 
     #[test]

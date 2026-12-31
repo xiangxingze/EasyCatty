@@ -264,7 +264,7 @@ impl Library {
         let conflict = self
             .0
             .query_row(
-                "SELECT 1 FROM hosts WHERE address=?1 AND port=?2 AND pin<>?3 LIMIT 1",
+                "SELECT 1 FROM hosts WHERE address=?1 AND port=?2 AND pin<>'' AND pin<>?3 LIMIT 1",
                 params![t.host, t.port, t.pin],
                 |_| Ok(()),
             )
@@ -273,6 +273,25 @@ impl Library {
         if conflict.is_some() {
             return Err("此地址与端口已有不同的可信指纹。请独立核实后再更新，未发起连接。");
         }
+        Ok(())
+    }
+
+    // Never overwrite an existing pin during first contact, including concurrent edits.
+    pub fn trust_first_key(&self, t: &Target) -> Result<()> {
+        t.validate()?;
+        let tx = self.0.unchecked_transaction().map_err(|_| WRITE)?;
+        self.check_pin(t)?;
+        self.fill_missing_pins(t)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
+    fn fill_missing_pins(&self, t: &Target) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE hosts SET pin=?,protected=NULL WHERE address=? AND port=? AND pin=''",
+                params![t.pin, t.host, t.port],
+            )
+            .map_err(|_| WRITE)?;
         Ok(())
     }
 
@@ -289,7 +308,7 @@ impl Library {
     fn write_host(&self, h: &Host) -> Result<i64> {
         let tx = &self.0;
         let t = &h.target;
-        t.validate()?;
+        t.validate_profile()?;
         if h.name.trim().is_empty()
             || h.name.len() > 256
             || h.group.len() > 256
@@ -352,6 +371,10 @@ impl Library {
             }
             h.id
         };
+        // All saved accounts at this endpoint share the host key.
+        if !t.pin.is_empty() {
+            self.fill_missing_pins(t)?;
+        }
         Ok(id)
     }
 
@@ -428,6 +451,9 @@ impl Library {
 
     pub fn store_secret(&self, h: &Host, sealed: Option<&[u8]>) -> Result<()> {
         let t = &h.target;
+        if sealed.is_some() {
+            t.validate()?;
+        }
         let n=self.0.execute("UPDATE hosts SET protected=? WHERE id=? AND address COLLATE BINARY=? AND port=?
             AND username=? AND pin=? AND identity_id IS ? AND (identity_id IS NULL OR identity_id IN (SELECT id FROM identities))",
             params![sealed,h.id,t.host,t.port,t.user,t.pin,h.identity]).map_err(|_|WRITE)?;
@@ -448,8 +474,9 @@ impl Library {
     }
 
     pub fn replace_pin(&self, old: &Target, new: &Target) -> Result<()> {
+        old.validate()?;
         new.validate()?;
-        if old.host != new.host || old.port != new.port || old.pin == new.pin {
+        if !old.host.eq_ignore_ascii_case(&new.host) || old.port != new.port || old.pin == new.pin {
             return Err("仅允许更新原主机的指纹。");
         }
         let n = self
@@ -659,6 +686,38 @@ mod tests {
             remembered: false,
             jump_host: None,
         }
+    }
+
+    #[test]
+    fn first_pin_is_shared_by_endpoint_but_cannot_overwrite_existing_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trust.sqlite3");
+        let db = Library::open(&path).unwrap();
+        let mut h = sample(1);
+        let mut accepted = h.target.clone();
+        h.target.pin.clear();
+        h.id = db.save(&h, false).unwrap();
+        assert!(db.store_secret(&h, Some(b"untrusted")).is_err());
+        h.id = 0;
+        h.target.user = "other".into();
+        db.save(&h, false).unwrap();
+        h.target.port = 2222;
+        db.save(&h, false).unwrap();
+        db.trust_first_key(&accepted).unwrap();
+        accepted.pin = format!("SHA256:{}", "B".repeat(43));
+        assert!(db.trust_first_key(&accepted).is_err());
+        drop(db);
+        let rows = Library::open(&path).unwrap().hosts().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|h| h.target.pin == sample(1).target.pin)
+                .count(),
+            2
+        );
+        assert!(
+            rows.iter()
+                .any(|h| h.target.port == 2222 && h.target.pin.is_empty())
+        );
     }
 
     #[test]

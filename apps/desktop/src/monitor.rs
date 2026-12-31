@@ -13,17 +13,16 @@ pub struct MonitorState {
     pub cpu_history: Vec<f32>,
     pub mem_history: Vec<f32>,
     pub loading: bool,
-    pub generation: u64,
+    task: Option<Task<()>>,
+    pub(super) net_ready: bool,
 }
 
 impl MonitorState {
     pub fn reset(&mut self, session: Option<SessionId>) {
-        self.session = session;
-        self.sample = None;
-        self.error = None;
-        self.cpu_history.clear();
-        self.mem_history.clear();
-        self.loading = false;
+        *self = Self {
+            session,
+            ..Self::default()
+        };
     }
 }
 
@@ -37,6 +36,14 @@ fn format_uptime(secs: u64) -> String {
         format!("{hours}时 {mins}分")
     } else {
         format!("{mins}分")
+    }
+}
+
+fn rate(direction: &str, bytes: u64, ready: bool) -> String {
+    if ready {
+        format!("{direction} {}/s", theme::format_bytes(bytes))
+    } else {
+        format!("{direction} —")
     }
 }
 
@@ -103,10 +110,9 @@ impl EasyCatty {
         if self.monitor_visible {
             self.snippets_visible = false;
             self.ai_visible = false;
-            self.start_monitor_loop(window, cx);
-        } else {
-            self.monitor.generation += 1;
-            self.monitor.loading = false;
+            if self.monitor.sample.is_none() {
+                self.poll_monitor_now(cx);
+            }
         }
         self.last_size = None;
         self.split_sizes.clear();
@@ -114,53 +120,48 @@ impl EasyCatty {
         cx.notify();
     }
 
-    pub fn poll_monitor_now(&mut self, cx: &mut Context<Self>) {
+    fn poll_monitor_now(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.live_id() else { return };
-        if self.monitor.session != Some(id) {
-            self.monitor.reset(Some(id));
+        if self.monitor.session != Some(id)
+            || self.monitor.loading
+            || !matches!(&self.page, Page::Terminal(frame) if !frame.demo)
+            || self.settings.is_some()
+            || self.picker.is_some()
+            || self.queue_visible
+            || self.tunnels_visible
+            || self.paste.is_some()
+            || self.editor.is_some()
+            || self.transfer_view
+        {
+            return;
         }
         if self.requests.try_send(Request::PollMetrics(id)).is_ok() {
             self.monitor.loading = true;
+            if self.monitor_visible {
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
-    pub fn start_monitor_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.live_id() else { return };
-        if self.monitor.session != Some(id) {
-            self.monitor.reset(Some(id));
+    // The status bar and the detail pane share one sampler per active session.
+    // Replacing MonitorState on tab change/disconnect cancels the timer.
+    pub fn start_monitor_loop(&mut self, cx: &mut Context<Self>) {
+        if self.monitor.task.is_some() {
+            return;
         }
-        self.monitor.generation += 1;
-        let generation = self.monitor.generation;
-        self.poll_monitor_now(cx);
-        cx.spawn_in(window, async move |this, cx| {
+        self.monitor.task = Some(cx.spawn(async move |this, cx| {
+            let mut delay = Duration::from_millis(500);
             loop {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-                let keep = this
-                    .update(cx, |ui, cx| {
-                        if !ui.monitor_visible
-                            || ui.monitor.generation != generation
-                            || !matches!(ui.page, Page::Terminal(_))
-                        {
-                            return false;
-                        }
-                        let Some(cur) = ui.live_id() else {
-                            return false;
-                        };
-                        if ui.monitor.session != Some(cur) {
-                            ui.monitor.reset(Some(cur));
-                        }
-                        let _ = ui.requests.try_send(Request::PollMetrics(cur));
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
+                cx.background_executor().timer(delay).await;
+                let Ok(failed) = this.update(cx, |ui, cx| {
+                    ui.poll_monitor_now(cx);
+                    ui.monitor.error.is_some()
+                }) else {
                     break;
-                }
+                };
+                delay = Duration::from_secs(if failed { 30 } else { 3 });
             }
-        })
-        .detach();
+        }));
     }
 
     pub fn metrics_result(
@@ -169,11 +170,10 @@ impl EasyCatty {
         result: Result<Sample, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.active != Some(id) {
+        if self.monitor.session != Some(id)
+            || !self.current().is_some_and(|t| t.id == id && t.online)
+        {
             return;
-        }
-        if self.monitor.session != Some(id) {
-            self.monitor.reset(Some(id));
         }
         self.monitor.loading = false;
         match result {
@@ -188,14 +188,142 @@ impl EasyCatty {
                 if self.monitor.mem_history.len() > MAX_HISTORY {
                     self.monitor.mem_history.remove(0);
                 }
+                self.monitor.net_ready = self.monitor.sample.as_ref().is_some_and(|prev| {
+                    prev.net
+                        .iter()
+                        .any(|old| sample.net.iter().any(|nic| old.iface == nic.iface))
+                });
                 self.monitor.sample = Some(sample);
                 self.monitor.error = None;
             }
             Err(msg) => {
+                self.monitor.sample = None;
+                self.monitor.net_ready = false;
                 self.monitor.error = Some(msg);
             }
         }
         cx.notify();
+    }
+
+    pub fn host_status(&self, demo: bool, wide: bool) -> Div {
+        let p = theme::p();
+        let tab = self.current();
+        let online = tab.is_some_and(|t| t.online) && !demo;
+        let (label, color) = if demo {
+            ("离线演示", p.text_dim)
+        } else if online {
+            ("已连接", p.success)
+        } else {
+            ("已断开", p.danger)
+        };
+        let mut row = div()
+            .debug_selector(|| "host-status".into())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .whitespace_nowrap()
+            .child(theme::dot(color))
+            .child(div().flex_shrink_0().child(label));
+        if tab.is_some_and(|t| t.log_file.is_some()) {
+            row = row.child(div().text_color(rgb(p.warn)).child("记录中"));
+        }
+        let sample = self.monitor.sample.as_ref().filter(|_| online);
+        let host = sample
+            .map(|s| s.hostname.clone())
+            .unwrap_or_else(|| tab.map(|t| self.tab_name(t)).unwrap_or_default());
+        row = row.child(div().min_w_0().truncate().child(host));
+        if !online {
+            return row;
+        }
+        let Some(s) = sample else {
+            return row
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_color(rgb(p.text_dim))
+                        .child(if self.monitor.error.is_some() {
+                            "监控暂不可用"
+                        } else {
+                            "正在采集…"
+                        }),
+                );
+        };
+        let metric = |name: &'static str, percent: f32| {
+            let color = if percent >= 75. {
+                pct_color(percent)
+            } else {
+                p.text
+            };
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(name)
+                .child(
+                    div()
+                        .w(px(34.))
+                        .text_right()
+                        .text_color(rgb(color))
+                        .child(format!("{percent:.0}%")),
+                )
+        };
+        let network = div()
+            .debug_selector(|| "host-rates".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w(px(96.))
+                    .text_right()
+                    .text_color(rgb(p.success_text))
+                    .child(rate("↓", s.rx_bps, self.monitor.net_ready)),
+            )
+            .child(
+                div()
+                    .w(px(96.))
+                    .text_right()
+                    .text_color(rgb(p.info))
+                    .child(rate("↑", s.tx_bps, self.monitor.net_ready)),
+            );
+        row.when(wide && s.uptime_secs != 0, |d| {
+            d.child(
+                div()
+                    .text_color(rgb(p.text_dim))
+                    .child(format!("运行 {}", format_uptime(s.uptime_secs))),
+            )
+        })
+        .child(div().flex_1())
+        .child(network)
+        .child(div().w(px(1.)).h(px(12.)).mx_1().bg(rgb(p.border)))
+        .child(
+            div()
+                .debug_selector(|| "host-resources".into())
+                .flex()
+                .items_center()
+                .gap_3()
+                .flex_shrink_0()
+                .child(metric("CPU", s.cpu_pct))
+                .when(s.mem_total > 0, |d| d.child(metric("内存", s.mem_pct())))
+                .when_some(
+                    s.disks
+                        .iter()
+                        .find(|disk| disk.mount == "/" || disk.mount == "C:\\")
+                        .or_else(|| s.disks.first()),
+                    |d, disk| {
+                        d.child(metric("磁盘", disk.used_pct()).id("host-disk").tooltip({
+                            let mount = disk.mount.clone();
+                            move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(mount.clone()).build(w, cx)
+                            }
+                        }))
+                    },
+                ),
+        )
     }
 
     pub fn monitor_drawer(&self, cx: &mut Context<Self>) -> Div {
@@ -370,7 +498,7 @@ impl EasyCatty {
                     ),
             );
 
-            // Network I/O card (for Linux SSH hosts)
+            // Network I/O
             if !s.net.is_empty() {
                 let mut net_card = div()
                     .p_3()
@@ -399,12 +527,12 @@ impl EasyCatty {
                                     .items_center()
                                     .gap_1()
                                     .child(theme::pill(
-                                        format!("↓ {}/s", theme::format_bytes(s.rx_bps)),
+                                        rate("↓", s.rx_bps, self.monitor.net_ready),
                                         theme::p().success_text,
                                         theme::p().success_bg,
                                     ))
                                     .child(theme::pill(
-                                        format!("↑ {}/s", theme::format_bytes(s.tx_bps)),
+                                        rate("↑", s.tx_bps, self.monitor.net_ready),
                                         theme::p().info,
                                         theme::p().info_bg,
                                     )),
@@ -568,7 +696,7 @@ impl EasyCatty {
                     .border_color(rgb(theme::p().border_subtle))
                     .text_xs()
                     .text_color(rgb(theme::p().text_dim))
-                    .child("每 3 秒只读采集，关闭面板即停，不写主机、不污染历史"),
+                    .child("与底部状态栏共用采样 · 当前主机每 3 秒刷新，失败后延迟重试"),
             )
     }
 }

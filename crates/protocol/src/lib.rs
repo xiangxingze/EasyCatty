@@ -9,7 +9,7 @@ pub mod metrics;
 pub mod pipe;
 pub mod tunnels;
 
-const VERSION: u8 = 12;
+const VERSION: u8 = 18;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
 
@@ -52,6 +52,15 @@ pub struct Target {
 
 impl Target {
     pub fn validate(&self) -> Result<(), &'static str> {
+        self.validate_profile()?;
+        if self.pin.is_empty() {
+            return Err("尚未确认服务器指纹。");
+        }
+        Ok(())
+    }
+
+    // A profile may be saved before its first handshake, but not with a malformed pin.
+    pub fn validate_profile(&self) -> Result<(), &'static str> {
         if self.host.is_empty()
             || self.host.len() > 255
             || self.host.contains(['@', '/', '\\'])
@@ -71,11 +80,13 @@ impl Target {
         {
             return Err("请填写有效的登录用户名。");
         }
-        if !self.pin.strip_prefix("SHA256:").is_some_and(|s| {
-            s.len() == 43
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
-        }) {
+        if !self.pin.is_empty()
+            && !self.pin.strip_prefix("SHA256:").is_some_and(|s| {
+                s.len() == 43
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+            })
+        {
             return Err("请输入从可信渠道取得的完整 SHA256 主机指纹。");
         }
         Ok(())
@@ -118,15 +129,44 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Split {
+    pub axis: SplitAxis,
+    pub first: SessionId,
+    pub second: SessionId,
+}
+
+impl Split {
+    pub fn other(self, id: SessionId) -> Option<SessionId> {
+        if self.first == self.second {
+            return None;
+        }
+        if id == self.first {
+            Some(self.second)
+        } else if id == self.second {
+            Some(self.first)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     New,
     Select(SessionId),
-    Watch(Option<SessionId>),
+    SetSplit(Option<Split>),
     Close(SessionId),
     Demo,
     Local,
     Connect(Connection),
+    TrustHost { target: Target, jump: bool },
     Authenticate(Credential),
     Cancel,
     Key(SessionId, Input),
@@ -139,6 +179,7 @@ pub enum Request {
     ExecCommand(SessionId, u64, String),
     Transfer(SessionId, files::Plan, bool),
     CancelTransfer(u64),
+    PauseTransfer(u64, bool),
     StartTunnel(SessionId, tunnels::Rule),
     StopTunnel(u64),
     End,
@@ -162,8 +203,13 @@ pub enum Credential {
 #[derive(Serialize, Deserialize)]
 pub enum Update {
     Form(Option<Failure>),
+    HostKey {
+        target: Target,
+        jump: bool,
+    },
     Password,
     JumpPassword(Target),
+    RestoreSplit(Split),
     Layout(Vec<Tab>, Option<SessionId>),
     Folder(
         SessionId,
@@ -209,6 +255,8 @@ pub enum Failure {
     Timeout,
     Rejected,
     KeyFile,
+    SessionChannel,
+    Pty,
     Shell,
 }
 
@@ -287,6 +335,33 @@ mod tests {
         target.port = 22;
         target.pin.clear();
         assert!(target.validate().is_err());
+        assert!(target.validate_profile().is_ok());
+        target.pin = "SHA256:bad".into();
+        assert!(target.validate_profile().is_err());
+    }
+
+    #[tokio::test]
+    async fn split_roundtrip_preserves_pane_order_and_axis() {
+        let pair = Split {
+            first: 17,
+            second: 2,
+            axis: SplitAxis::Vertical,
+        };
+        assert_eq!(pair.other(2), Some(17));
+        assert_eq!(pair.other(3), None);
+        let mut bytes = Vec::new();
+        send(&mut bytes, &Request::SetSplit(Some(pair)))
+            .await
+            .unwrap();
+        send(&mut bytes, &Update::RestoreSplit(pair)).await.unwrap();
+        let mut src = bytes.as_slice();
+        assert!(
+            matches!(receive::<Request>(&mut src).await.unwrap(),Request::SetSplit(Some(p)) if p==pair)
+        );
+        assert!(
+            matches!(receive::<Update>(&mut src).await.unwrap(),Update::RestoreSplit(p) if p==pair)
+        );
+        assert!(src.is_empty());
     }
 
     #[tokio::test]

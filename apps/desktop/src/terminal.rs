@@ -4,23 +4,12 @@ use std::ops::Range;
 
 gpui::actions!(terminal, [SendTab, FocusSearch]);
 
-const BAR: f32 = 38.;
-const HEADER: f32 = 44.;
+const BAR: f32 = 30.;
+const HEADER: f32 = 40.;
 const PANE_BAR: f32 = 28.;
 const PAD: f32 = 12.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SplitAxis {
-    Horizontal,
-    Vertical,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Split {
-    pub axis: SplitAxis,
-    pub first: SessionId,
-    pub second: SessionId,
-}
+pub use protocol::{Split, SplitAxis};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeywordKind {
@@ -112,87 +101,81 @@ impl EasyCatty {
         self.selection = None;
         self.last_size = None;
         self.split_sizes.clear();
-        self.focus.focus(w);
+        if self.settings.is_none() {
+            self.focus.focus(w);
+        }
         cx.notify();
     }
     pub fn split_other(&self) -> Option<SessionId> {
-        let split = self.split?;
+        self.split?.other(self.active?)
+    }
+
+    fn visible_split(&self) -> Option<Split> {
         let active = self.active?;
-        if split.first == active {
-            Some(split.second)
-        } else if split.second == active {
-            Some(split.first)
-        } else {
-            None
-        }
+        self.split.filter(|pair| pair.other(active).is_some())
     }
-    pub fn start_split(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
-        let Some(active) = self.active else { return };
-        if let Some(split) = &mut self.split {
-            split.axis = axis;
-            self.split_sizes.clear();
-            cx.notify();
-            return;
-        }
-        let other = self
-            .tabs
-            .iter()
-            .rev()
-            .find(|t| t.id != active && t.online)
-            .or_else(|| self.tabs.iter().rev().find(|t| t.id != active))
-            .map(|t| t.id);
-        if let Some(other) = other {
-            self.split = Some(Split {
-                axis,
-                first: active,
-                second: other,
-            });
+
+    pub fn set_split(&mut self, pair: Option<Split>, cx: &mut Context<Self>) {
+        if self.requests.try_send(Request::SetSplit(pair)).is_err() {
+            self.error = Some("分屏布局未保存，请重试。");
+        } else {
+            self.split = pair;
             self.last_size = None;
-            self.split_sizes.clear();
-            let _ = self.requests.try_send(Request::Watch(Some(other)));
-            cx.notify();
-        } else {
-            self.pending_split = Some((axis, active));
-            if self.requests.try_send(Request::Local).is_err() {
-                self.pending_split = None;
-                self.error = Some("无法创建分屏终端，请重试。");
-                cx.notify();
-            }
-        }
-    }
-    pub fn swap_split(&mut self, cx: &mut Context<Self>) {
-        if let Some(split) = &mut self.split {
-            std::mem::swap(&mut split.first, &mut split.second);
-            cx.notify();
-        }
-    }
-    pub fn close_split(&mut self, cx: &mut Context<Self>) {
-        if self.split.take().is_some() {
             self.split_frames.clear();
             self.split_sizes.clear();
-            self.last_size = None;
-            let _ = self.requests.try_send(Request::Watch(None));
-            cx.notify();
+            self.error = None;
+        }
+        cx.notify();
+    }
+
+    pub fn start_split(&mut self, axis: SplitAxis, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.composition.is_empty() {
+            return;
+        }
+        if let Some(pair) = self.visible_split() {
+            self.set_split(Some(Split { axis, ..pair }), cx);
+            return;
+        }
+        let Some(active) = self.live_id() else {
+            return;
+        };
+        let mut others = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != active && t.online)
+            .map(|t| t.id);
+        match (others.next(), others.next()) {
+            (None, _) => {
+                self.submit(Request::Local, "正在创建本机分屏…", cx);
+                if self.active.is_none() {
+                    self.pending_split = Some((axis, active));
+                }
+            }
+            (Some(other), None) => self.set_split(
+                Some(Split {
+                    axis,
+                    first: active,
+                    second: other,
+                }),
+                cx,
+            ),
+            _ => self.open_sessions(tabs::Picker::Split(axis), w, cx),
         }
     }
+
+    pub fn swap_split(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut pair) = self.visible_split() {
+            std::mem::swap(&mut pair.first, &mut pair.second);
+            self.set_split(Some(pair), cx);
+        }
+    }
+
     pub fn focus_split_pane(&mut self, target: SessionId, w: &mut Window, cx: &mut Context<Self>) {
         if self.active == Some(target) {
             self.focus.focus(w);
             return;
         }
-        let prev = self.active;
-        if self.requests.try_send(Request::Select(target)).is_ok() {
-            if let Some(prev) = prev {
-                let _ = self.requests.try_send(Request::Watch(Some(prev)));
-            }
-            self.selection = None;
-            self.paste = None;
-            self.files = None;
-            self.editor = None;
-            self.error = None;
-            self.focus.focus(w);
-        }
-        cx.notify();
+        self.switch(target, cx);
     }
     pub fn toggle_session_log(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.live_id() else { return };
@@ -216,7 +199,7 @@ impl EasyCatty {
             return;
         }
         if text.trim().is_empty() || text.len() > 256 {
-            self.error = Some("请输入 1–256 字节的查找文本。");
+            self.error = None;
             cx.notify();
             return;
         }
@@ -224,79 +207,91 @@ impl EasyCatty {
         self.highlight = text.clone();
         self.viewport(protocol::View::Find { text, older }, cx);
     }
-    fn history_bar(&self, frame: &Screen, cx: &mut Context<Self>) -> Div {
-        let scrolled = frame.offset > 0;
-        let log_file = self.current().and_then(|t| t.log_file.clone());
-        div()
+    pub fn reset_session_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.transfer_view = false;
+        self.find_visible = false;
+        self.snippets_visible = false;
+        self.monitor_visible = false;
+        self.ai_visible = false;
+        self.clear_ai_chat(cx);
+        if self.ai.config.mode == ai::ExecMode::Automatic {
+            self.ai.config.mode = self.ai.profiles.mode;
+        }
+        self.ai.prompt = ai::AiState::new_prompt(w, cx);
+    }
+
+    fn search_output(&mut self, visible: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.composition.is_empty() {
+            return;
+        }
+        self.find_visible = visible;
+        if visible {
+            self.search.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            self.highlight.clear();
+            self.focus.focus(w);
+        }
+        cx.notify();
+    }
+
+    fn history_bar(&self, frame: &Screen, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = theme::p();
+        let mut bar = div()
             .flex()
             .flex_shrink_0()
             .h(px(BAR))
             .items_center()
             .gap_2()
             .px_3()
-            .bg(rgb(theme::p().chrome))
+            .bg(rgb(p.sidebar))
             .border_t_1()
-            .border_color(rgb(theme::p().border_subtle))
-            .text_xs()
-            .child(div().w(px(188.)).child(Input::new(&self.search).xsmall()))
-            .child(
-                Button::new("find-up")
-                    .xsmall()
-                    .ghost()
-                    .label("上一个")
-                    .on_click(cx.listener(|ui, _, _, cx| ui.find_text(true, cx))),
-            )
-            .child(
-                Button::new("find-down")
-                    .xsmall()
-                    .ghost()
-                    .label("下一个")
-                    .on_click(cx.listener(|ui, _, _, cx| ui.find_text(false, cx))),
-            )
-            .when(
-                frame.found == Some(false) && !self.highlight.is_empty(),
-                |bar| bar.child(theme::pill("未找到", theme::p().warn, theme::p().warn_bg)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .truncate()
-                            .px_2()
-                            .py(px(2.))
-                            .rounded_full()
-                            .when(scrolled, |d| d.bg(rgba(theme::p().accent_bg)))
-                            .text_color(rgb(if scrolled {
-                                theme::p().accent_text
-                            } else {
-                                theme::p().text_dim
-                            }))
-                            .child(format!("回看 {} / {} 行", frame.offset, frame.history)),
-                    )
-                    .when_some(log_file, |row, name| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded_full()
-                                .bg(rgba(theme::p().danger_bg))
-                                .text_color(rgb(theme::p().danger))
-                                .font_family("Consolas")
-                                .truncate()
-                                .child(theme::dot(theme::p().danger))
-                                .child(format!("日志: {name}")),
-                        )
-                    }),
-            )
-            .child(
+            .border_color(rgb(p.border_subtle))
+            .text_size(px(12.))
+            .text_color(rgb(p.text_muted));
+        if self.find_visible {
+            bar = bar
+                .child(
+                    div()
+                        .w(px(230.))
+                        .capture_key_down(cx.listener(|ui, e: &KeyDownEvent, w, cx| {
+                            if e.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                ui.search_output(false, w, cx);
+                            }
+                        }))
+                        .child(Input::new(&self.search).xsmall()),
+                )
+                .child(
+                    Button::new("find-up")
+                        .xsmall()
+                        .ghost()
+                        .label("上一个")
+                        .on_click(cx.listener(|ui, _, _, cx| ui.find_text(true, cx))),
+                )
+                .child(
+                    Button::new("find-down")
+                        .xsmall()
+                        .ghost()
+                        .label("下一个")
+                        .on_click(cx.listener(|ui, _, _, cx| ui.find_text(false, cx))),
+                )
+                .when(
+                    frame.found == Some(false) && !self.highlight.is_empty(),
+                    |d| d.child("未找到"),
+                )
+                .child(
+                    Button::new("close-search")
+                        .xsmall()
+                        .ghost()
+                        .label("关闭查找")
+                        .on_click(cx.listener(|ui, _, w, cx| ui.search_output(false, w, cx))),
+                );
+            bar = bar.child(div().flex_1());
+        } else {
+            bar = bar.child(self.host_status(frame.demo, width >= 1080. && frame.offset == 0));
+        }
+        bar.when(frame.offset > 0, |d| {
+            d.child(format!("回看 {} 行", frame.offset)).child(
                 Button::new("tail")
                     .xsmall()
                     .ghost()
@@ -306,49 +301,101 @@ impl EasyCatty {
                         ui.focus.focus(w)
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1()
-                    .rounded_md()
-                    .bg(rgb(theme::p().surface))
-                    .border_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .child(
-                        Button::new("minus")
-                            .xsmall()
-                            .ghost()
-                            .label("−")
-                            .on_click(cx.listener(|ui, _, w, cx| ui.zoom(-1., w, cx))),
-                    )
-                    .child(
-                        div()
-                            .px_1()
-                            .font_family("Consolas")
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child(format!("{:.0}px", self.font_size)),
-                    )
-                    .child(
-                        Button::new("plus")
-                            .xsmall()
-                            .ghost()
-                            .label("＋")
-                            .on_click(cx.listener(|ui, _, w, cx| ui.zoom(1., w, cx))),
-                    ),
-            )
-            .child(
-                Button::new("clear-screen")
-                    .xsmall()
-                    .ghost()
-                    .label("清屏")
-                    .on_click(cx.listener(|ui, _, w, cx| {
-                        ui.viewport(protocol::View::Clear, cx);
-                        ui.focus.focus(w)
-                    })),
-            )
+        })
+    }
+
+    fn session_menu(&self, ssh: bool, demo: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+        let active = self.active;
+        let online = self.current().is_some_and(|t| t.online);
+        let logging = self.current().is_some_and(|t| t.log_file.is_some());
+        let highlight = self.keyword_highlight;
+        let quick = self.book.quick;
+        let tunnels = self
+            .tunnels
+            .iter()
+            .filter(|t| Some(t.session) == active)
+            .count();
+        let view = cx.weak_entity();
+        Button::new("session-more")
+            .ghost()
+            .compact()
+            .h(px(30.))
+            .debug_selector(|| "session-more".into())
+            .icon(icons::glyph("more"))
+            .tooltip("更多会话操作")
+            .dropdown_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
+                let item =
+                    |label: SharedString,
+                     action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                        let view = view.clone();
+                        PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                            let _ = view.update(cx, |ui, cx| {
+                                if ui.active == active && ui.closing.is_none() {
+                                    ui.focus.focus(w);
+                                    action(ui, w, cx);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                    };
+                menu = menu
+                    .min_w(px(186.))
+                    .item(item("查找输出    Ctrl+Shift+F".into(), |ui, w, cx| {
+                        ui.search_output(true, w, cx)
+                    }))
+                    .item(item("放大字号".into(), |ui, w, cx| {
+                        ui.zoom(1., w, cx);
+                        ui.save_preferences(cx)
+                    }))
+                    .item(item("缩小字号".into(), |ui, w, cx| {
+                        ui.zoom(-1., w, cx);
+                        ui.save_preferences(cx)
+                    }))
+                    .separator();
+                if online {
+                    menu = menu.item(item("清屏".into(), |ui, _, cx| {
+                        ui.viewport(protocol::View::Clear, cx)
+                    }));
+                }
+                menu = menu.item(
+                    item("关键词高亮".into(), |ui, _, cx| {
+                        ui.keyword_highlight = !ui.keyword_highlight;
+                        ui.save_preferences(cx);
+                    })
+                    .checked(highlight),
+                );
+                if online && !demo {
+                    menu = menu.item(
+                        item("记录会话日志".into(), |ui, _, cx| {
+                            ui.toggle_session_log(cx)
+                        })
+                        .checked(logging),
+                    );
+                }
+                if online && ssh {
+                    menu = menu.item(item(
+                        format!("端口转发（{tunnels}）").into(),
+                        |ui, _, _| {
+                            ui.tunnel_error = None;
+                            ui.sync_tunnel_session();
+                            ui.tunnels_visible = true;
+                        },
+                    ));
+                }
+                if ssh && quick {
+                    menu = menu.item(item("收藏主机".into(), |ui, _, cx| {
+                        ui.error = ui.save_host(true, cx).err()
+                    }));
+                }
+                menu.item(item("终端设置".into(), |ui, w, cx| {
+                    ui.open_settings(settings::Section::Terminal, w, cx)
+                }))
+                .separator()
+                .item(item("结束会话…".into(), |ui, _, _| {
+                    ui.closing = ui.active.map(tabs::Close::Tab)
+                }))
+            })
     }
 
     pub fn grid_cell(&self, pos: Point<Pixels>, size: protocol::Size) -> (usize, u16) {
@@ -361,6 +408,10 @@ impl EasyCatty {
 
     pub fn input(&mut self, key: Key, cx: &mut Context<Self>) {
         if self.paste.is_some()
+            || self.settings.is_some()
+            || self.picker.is_some()
+            || self.transfer_view
+            || self.editor.is_some()
             || self.queue_visible
             || self.tunnels_visible
             || self.proposed.is_some()
@@ -410,6 +461,7 @@ impl EasyCatty {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let light = theme::is_light();
         for (i, (line, spans)) in frame.lines.iter().zip(&frame.spans).enumerate() {
             for span in spans {
                 let origin = bounds.origin
@@ -418,7 +470,15 @@ impl EasyCatty {
                         px(i as f32 * self.line()),
                     );
                 let width = px(span.cells as f32 * self.cell());
-                if span.style.bg != BACKGROUND {
+                let mut style = span.style;
+                if light && style.bg == BACKGROUND {
+                    style.fg = if style.fg == BACKGROUND {
+                        theme::terminal_background()
+                    } else {
+                        theme::light_terminal_ink(style.fg)
+                    };
+                }
+                if style.bg != BACKGROUND {
                     window.paint_quad(fill(
                         Bounds::new(origin, size(width, px(self.line()))),
                         rgb(span.style.bg),
@@ -430,11 +490,11 @@ impl EasyCatty {
                             origin + point(px(0.), px(self.line() - 2.)),
                             size(width, px(1.)),
                         ),
-                        rgb(span.style.fg),
+                        rgb(style.fg),
                     ));
                 }
                 if let Some(text) = line.get(span.start as usize..span.end as usize) {
-                    self.draw(text, origin, span.style, window, cx);
+                    self.draw(text, origin, style, window, cx);
                 }
             }
             if self.keyword_highlight {
@@ -564,23 +624,33 @@ impl EasyCatty {
             unreachable!()
         };
         let viewport = window.viewport_size();
-        let sftp_w = if self.files.is_some() {
-            files::WIDTH
-        } else {
-            0.
-        };
-        let drawer_w = if self.snippets_visible {
+        let width = f32::from(viewport.width);
+        // On narrow windows share the space between the two sidebars, without
+        // changing the session's directory visibility, selection or width.
+        let max_sidebar = width - 370.;
+        let compact_ai = self.ai_visible && max_sidebar < 284. + ai::MIN_WIDTH;
+        let show_files = self.files_visible() && !compact_ai;
+        let drawer_w = if self.ai_visible {
+            self.ai
+                .panel_width(width, max_sidebar - if show_files { 284. } else { 0. })
+        } else if self.snippets_visible {
             292.
         } else if self.monitor_visible {
             monitor::WIDTH
-        } else if self.ai_visible {
-            ai::WIDTH
         } else {
             0.
         };
-        let body_w = (f32::from(viewport.width) - sftp_w - drawer_w).max(200.);
+        let available = width - drawer_w;
+        let files_w = if show_files {
+            self.sidebar_width
+                .unwrap_or_else(|| (available * 0.42).clamp(284., 700.))
+                .clamp(284., (max_sidebar - drawer_w).max(284.))
+        } else {
+            0.
+        };
+        let body_w = (available - files_w).max(200.);
         let body_h = (f32::from(viewport.height) - BAR - HEADER - tabs::HEIGHT).max(120.);
-        if let Some(split) = self.split {
+        if let Some(split) = self.visible_split() {
             let (pane_w, pane_h) = match split.axis {
                 SplitAxis::Horizontal => ((body_w - 1.) / 2., body_h - PANE_BAR),
                 SplitAxis::Vertical => (body_w, (body_h - 1.) / 2. - PANE_BAR),
@@ -617,354 +687,373 @@ impl EasyCatty {
                 self.last_size = Some(size);
             }
         }
-        let online = self.live_id().is_some();
-        let is_local = self.current().is_some_and(|t| t.local);
-        let is_logging = self.current().and_then(|t| t.log_file.as_ref()).is_some();
-        let title = if is_local {
-            "本机终端 (ConPTY) · 后台托管".into()
-        } else {
-            self.current()
-                .and_then(|t| t.connection.as_ref())
-                .map(|c| {
-                    format!(
-                        "{} @ {} : {} · {}",
-                        c.target.user,
-                        c.target.host,
-                        c.target.port,
-                        self.identity_name(c.identity)
-                    )
-                })
-                .unwrap_or_else(|| "离线演示 · 不执行命令".into())
-        };
-        let label = if !online {
-            "已断开"
-        } else if is_local {
-            "本地终端"
+        let online = self.current().is_some_and(|t| t.online);
+        let p = theme::p();
+        let ssh = self.current().is_some_and(|t| t.connection.is_some());
+        let title = if let Some(c) = self.current().and_then(|t| t.connection.as_ref()) {
+            format!("{}@{}:{}", c.target.user, c.target.host, c.target.port)
         } else if frame.demo {
-            "演示中"
+            "离线演示".into()
         } else {
-            "SSH 已连接"
+            "本地 Shell".into()
         };
-        let (status_fg, status_bg, status_dot) = if !online {
-            (theme::p().danger, theme::p().danger_bg, theme::p().danger)
-        } else if is_local {
-            (
-                theme::p().accent_text,
-                theme::p().accent_bg,
-                theme::p().accent,
-            )
-        } else if frame.demo {
-            (theme::p().info, theme::p().info_bg, theme::p().info)
-        } else {
-            (
-                theme::p().success_text,
-                theme::p().success_bg,
-                theme::p().success,
-            )
+        let compact = files_w > 0.
+            || f32::from(viewport.width) < 1040.
+            || self.selection.is_some()
+            || self.visible_split().is_some();
+        let tool = |id: &'static str, label: &'static str, selected: bool| {
+            let icon = match id {
+                "return-terminal" => "terminal",
+                "sftp" => "folder",
+                "snippets" => "code",
+                "ai" | "analyze" => "sparkles",
+                "split" | "monitor" => id,
+                _ => "",
+            };
+            let mut b = Button::new(id).ghost().compact().h(px(30.));
+            if !icon.is_empty() {
+                b = b.icon(icons::glyph(icon));
+            }
+            if compact && matches!(id, "split" | "monitor" | "ai" | "snippets") {
+                b = b.tooltip(label);
+            } else {
+                b = b.label(label);
+            }
+            if selected {
+                b.bg(rgb(p.selected)).text_color(rgb(p.accent_text))
+            } else {
+                b
+            }
         };
-        let focus = self.focus.clone();
-        let view = cx.entity();
-        div()
-            .size_full()
+        let header = div()
             .flex()
-            .flex_col()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(theme::p().text))
-            .child(self.tab_bar(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .justify_between()
-                    .px_3()
-                    .bg(rgb(theme::p().surface))
-                    .border_b_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .h(px(HEADER))
-                    .child(
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .px_3()
+            .bg(rgb(p.surface))
+            .border_b_1()
+            .border_color(rgb(p.border_subtle))
+            .h(px(HEADER))
+            .when(online && ssh, |d| {
+                if self.transfer_view {
+                    d.child(
+                        tool("return-terminal", "返回终端", false)
+                            .debug_selector(|| "return-terminal".into())
+                            .on_click(cx.listener(|ui, _, w, cx| ui.toggle_transfer_view(w, cx))),
+                    )
+                } else {
+                    d.child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py(px(3.))
-                            .rounded_full()
-                            .bg(rgba(status_bg))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(status_fg))
-                            .child(theme::dot(status_dot))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("Consolas")
-                            .text_xs()
-                            .text_color(rgb(theme::p().text_muted))
-                            .child(title),
-                    )
-                    .when(self.selection.is_some(), |bar| {
-                        bar.child(theme::pill(
-                            "暂停显示 · Ctrl+Shift+C 复制 · Esc 返回",
-                            theme::p().info,
-                            theme::p().info_bg,
-                        ))
-                    })
-                    .when_some(self.error, |bar, e| {
-                        bar.child(theme::pill(e, theme::p().danger, theme::p().danger_bg))
-                    })
-                    .when(!self.jobs.is_empty(), |bar| {
-                        bar.child(
-                            Button::new("queue")
-                                .debug_selector(|| "queue".into())
-                                .xsmall()
-                                .label(format!(
-                                    "传输 ({})",
-                                    self.jobs.iter().filter(|t| t.state.active()).count()
-                                ))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.error = None;
-                                    ui.queue_visible = true;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(online, |bar| {
-                        if let Some(split) = self.split {
-                            bar.child(
-                                Button::new("split-axis")
-                                    .xsmall()
-                                    .label(if split.axis == SplitAxis::Horizontal {
-                                        "切上下"
-                                    } else {
-                                        "切左右"
+                            .when(files_w > 0., |d| {
+                                d.w(px(files_w - 26.)).flex_shrink_0().justify_between()
+                            })
+                            .child(
+                                tool("sftp", "终端目录", false)
+                                    .debug_selector(|| {
+                                        format!("sftp-{}", self.active.unwrap_or_default())
                                     })
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        let next = if split.axis == SplitAxis::Horizontal {
-                                            SplitAxis::Vertical
-                                        } else {
-                                            SplitAxis::Horizontal
-                                        };
-                                        ui.start_split(next, cx);
+                                    .tooltip(if compact_ai {
+                                        "收起助手，显示终端目录"
+                                    } else {
+                                        "展开或收起终端目录"
+                                    })
+                                    .on_click(cx.listener(move |ui, _, w, cx| {
+                                        if compact_ai {
+                                            ui.toggle_ai(w, cx);
+                                            if ui.files_visible() {
+                                                return;
+                                            }
+                                        }
+                                        ui.toggle_files(w, cx)
                                     })),
                             )
-                            .child(
-                                Button::new("split-swap")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("换屏")
-                                    .on_click(cx.listener(|ui, _, _, cx| ui.swap_split(cx))),
-                            )
-                            .child(
-                                Button::new("split-close")
-                                    .xsmall()
-                                    .primary()
-                                    .label("退出分屏")
-                                    .on_click(cx.listener(|ui, _, _, cx| ui.close_split(cx))),
-                            )
-                        } else {
-                            bar.child(
-                                Button::new("split-h")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("左右分屏")
-                                    .on_click(cx.listener(|ui, _, _, cx| {
-                                        ui.start_split(SplitAxis::Horizontal, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("split-v")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("上下分屏")
-                                    .on_click(cx.listener(|ui, _, _, cx| {
-                                        ui.start_split(SplitAxis::Vertical, cx);
-                                    })),
-                            )
-                        }
-                    })
-                    .child({
-                        let btn = Button::new("toggle-highlight").xsmall().label("高亮");
-                        let btn = if self.keyword_highlight {
-                            btn.primary()
-                        } else {
-                            btn.ghost()
-                        };
-                        btn.on_click(cx.listener(|ui, _, w, cx| {
-                            ui.keyword_highlight = !ui.keyword_highlight;
-                            ui.focus.focus(w);
-                            cx.notify();
-                        }))
-                    })
-                    .when(online && !frame.demo, |bar| {
-                        let btn = Button::new("toggle-log").xsmall().label(if is_logging {
-                            "● 停止日志"
-                        } else {
-                            "记录日志"
-                        });
-                        let btn = if is_logging {
-                            btn.danger()
-                        } else {
-                            btn.ghost()
-                        };
-                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| {
-                            ui.toggle_session_log(cx);
-                            ui.focus.focus(w);
-                        })))
-                    })
-                    .when(online, |bar| {
-                        let btn = Button::new("toggle-snippets").xsmall().label(
-                            if self.snippets_visible {
-                                "收起片段"
-                            } else {
-                                "片段"
-                            },
-                        );
-                        let btn = if self.snippets_visible {
-                            btn.primary()
-                        } else {
-                            btn
-                        };
-                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| {
-                            ui.snippets_visible = !ui.snippets_visible;
-                            if ui.snippets_visible {
-                                ui.monitor_visible = false;
-                                ui.monitor.generation += 1;
-                                ui.ai_visible = false;
-                            }
-                            ui.last_size = None;
-                            ui.split_sizes.clear();
-                            ui.focus.focus(w);
-                            cx.notify();
-                        })))
-                    })
-                    .when(online && !frame.demo, |bar| {
-                        let btn =
-                            Button::new("toggle-monitor")
-                                .xsmall()
-                                .label(if self.monitor_visible {
-                                    "收起监控"
-                                } else {
-                                    "监控"
-                                });
-                        let btn = if self.monitor_visible {
-                            btn.primary()
-                        } else {
-                            btn.ghost()
-                        };
-                        bar.child(
-                            btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_monitor(w, cx))),
-                        )
-                    })
-                    .when(online && !frame.demo, |bar| {
-                        let btn = Button::new("toggle-ai").xsmall().label(if self.ai_visible {
-                            "收起 Agent"
-                        } else {
-                            "AI Agent"
-                        });
-                        let btn = if self.ai_visible {
-                            btn.primary()
-                        } else {
-                            btn.ghost()
-                        };
-                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_ai(w, cx))))
-                    })
-                    .when(online && !frame.demo && !is_local, |bar| {
-                        let count = self
-                            .tunnels
-                            .iter()
-                            .filter(|t| Some(t.session) == self.active)
-                            .count();
-                        bar.child(
-                            Button::new("terminal-tunnels")
-                                .xsmall()
-                                .label(if count > 0 {
-                                    format!("转发 ({count})")
-                                } else {
-                                    "转发".into()
-                                })
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.error = None;
-                                    ui.tunnel_error = None;
-                                    ui.sync_tunnel_session();
-                                    ui.tunnels_visible = true;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(online && !frame.demo && !is_local, |bar| {
-                        let btn = Button::new("sftp")
-                            .debug_selector(|| format!("sftp-{}", self.active.unwrap_or_default()))
-                            .xsmall()
-                            .label(if self.files.is_some() {
-                                "收起 SFTP"
-                            } else {
-                                "SFTP"
-                            });
-                        let btn = if self.files.is_some() {
-                            btn.primary()
-                        } else {
-                            btn
-                        };
-                        bar.child(btn.on_click(cx.listener(|ui, _, w, cx| ui.toggle_files(w, cx))))
-                    })
-                    .when(!online && !frame.demo && !is_local, |bar| {
-                        bar.child(
-                            Button::new("reconnect")
-                                .xsmall()
-                                .primary()
-                                .label("重新核对并连接")
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.submit(Request::New, "返回连接表单…", cx)
-                                })),
-                        )
-                    })
-                    .when(!frame.demo && !is_local && self.book.quick, |header| {
-                        header.child(
-                            Button::new("quick-favorite")
-                                .debug_selector(|| "quick-favorite".into())
-                                .xsmall()
-                                .label("收藏主机")
-                                .on_click(cx.listener(|ui, _, window, cx| {
-                                    ui.error = ui.save_host(true, cx).err();
-                                    ui.focus.focus(window);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("disconnect")
-                            .debug_selector(|| "disconnect".into())
-                            .xsmall()
-                            .danger()
-                            .label("结束会话")
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.closing = ui.active.map(tabs::Close::Tab);
-                                cx.notify();
-                            })),
-                    ),
-            )
+                            .when(files_w > 0., |d| {
+                                d.child(
+                                    Button::new("file-transfer")
+                                        .debug_selector(|| "file-transfer".into())
+                                        .small()
+                                        .ghost()
+                                        .icon(icons::glyph("transfer"))
+                                        .label("文件互传")
+                                        .tooltip("并排打开终端和本机目录")
+                                        .on_click(cx.listener(|ui, _, w, cx| {
+                                            ui.toggle_transfer_view(w, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                }
+            })
+            .when(!online, |d| {
+                d.child(theme::pill("已断开", p.danger, p.danger_bg))
+            })
+            .when(!ssh, |d| {
+                d.child(icons::icon("terminal", 16., p.text_muted))
+            })
+            .when(ssh && online, |d| {
+                d.child(div().mx_2().w(px(1.)).h(px(16.)).bg(rgb(p.border)))
+            })
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.terminal_workspace(focus, view, cx))
-                    .when(self.snippets_visible, |row| {
-                        row.child(self.snippet_drawer(cx))
-                    })
-                    .when(self.monitor_visible, |row| {
-                        row.child(self.monitor_drawer(cx))
-                    })
-                    .when(self.ai_visible, |row| row.child(self.ai_drawer(cx)))
-                    .when(self.files.is_some(), |row| row.child(self.file_panel(cx))),
+                    .min_w_0()
+                    .truncate()
+                    .pl_1()
+                    .text_size(px(13.))
+                    .text_color(rgb(p.text_muted))
+                    .child(title),
             )
-            .child(self.history_bar(frame, cx))
+            .when(self.transfer_view, |d| {
+                d.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(p.text_muted))
+                        .child("Ctrl / Shift 多选 · 拖到另一栏，或点击上传 / 下载"),
+                )
+            })
+            .when(!self.transfer_view && self.selection.is_some(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(p.text_dim))
+                        .child("已暂停 · Esc 返回"),
+                )
+                .when(
+                    online && !frame.demo && !self.ai.busy && self.ai.queue.is_empty(),
+                    |d| {
+                        d.child(
+                            tool("analyze", "分析选区", false)
+                                .on_click(cx.listener(|ui, _, w, cx| ui.preview_selection(w, cx))),
+                        )
+                    },
+                )
+            })
+            .when(!online && ssh, |d| {
+                d.child(
+                    Button::new("reconnect")
+                        .small()
+                        .primary()
+                        .label("重新核对并连接")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.drawer = Some(if ui.book.is_saved() {
+                                Drawer::EditHost
+                            } else {
+                                Drawer::QuickConnect
+                            });
+                            ui.submit(Request::New, "返回连接表单…", cx)
+                        })),
+                )
+            })
+            .when(!self.transfer_view, |d| {
+                d.when(online || self.visible_split().is_some(), |d| {
+                    if let Some(split) = self.visible_split() {
+                        let horizontal = split.axis == SplitAxis::Horizontal;
+                        d.child(
+                            tool(
+                                "axis",
+                                if horizontal {
+                                    "改为上下"
+                                } else {
+                                    "改为左右"
+                                },
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |ui, _, w, cx| {
+                                    ui.start_split(
+                                        if horizontal {
+                                            SplitAxis::Vertical
+                                        } else {
+                                            SplitAxis::Horizontal
+                                        },
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
+                        .child(
+                            tool("swap", "交换", false)
+                                .on_click(cx.listener(|ui, _, _, cx| ui.swap_split(cx))),
+                        )
+                        .child(
+                            tool("merge", "合并", false)
+                                .on_click(cx.listener(|ui, _, _, cx| ui.set_split(None, cx))),
+                        )
+                    } else {
+                        d.child(
+                            tool("split", "分屏", false)
+                                .tooltip("选择另一在线会话；没有其他在线会话时打开本机终端")
+                                .on_click(cx.listener(|ui, _, w, cx| {
+                                    ui.start_split(SplitAxis::Horizontal, w, cx)
+                                })),
+                        )
+                    }
+                })
+                .when(online && !frame.demo, |d| {
+                    d.child(
+                        tool("monitor", "监控", self.monitor_visible)
+                            .on_click(cx.listener(|ui, _, w, cx| ui.toggle_monitor(w, cx))),
+                    )
+                    .child(
+                        tool("ai", "智能助手", self.ai_visible)
+                            .debug_selector(|| "toggle-ai".into())
+                            .on_click(cx.listener(|ui, _, w, cx| ui.toggle_ai(w, cx))),
+                    )
+                })
+                .when(online, |d| {
+                    d.child(
+                        tool("snippets", "片段", self.snippets_visible).on_click(cx.listener(
+                            |ui, _, w, cx| {
+                                ui.snippets_visible = !ui.snippets_visible;
+                                ui.monitor_visible = false;
+                                ui.ai_visible = false;
+                                ui.focus.focus(w);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                })
+                .child(div().mx_1().w(px(1.)).h(px(16.)).bg(rgb(p.border)))
+                .child(self.session_menu(ssh, frame.demo, cx))
+            });
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme::terminal_background()))
+            .text_color(rgb(p.text))
+            .child(self.tab_bar(window, cx))
+            .child(header);
+        if self.transfer_view {
+            return root
+                .when_some(self.error, |d, e| d.child(theme::alert(e)))
+                .child(self.file_panel(f32::from(viewport.width), cx))
+                .when_some(
+                    self.jobs.iter().rev().find(|job| {
+                        Some(job.session) == self.active || job.plan.options.peer == self.active
+                    }),
+                    |d, job| {
+                        use protocol::files::State;
+                        let status = match job.state {
+                            State::Done => "已完成",
+                            State::Failed(_) if transfers::is_conflict(job) => {
+                                "同名待处理，打开队列选择覆盖或保留"
+                            }
+                            State::Failed(e) => e.message(),
+                            State::Queued => "排队中",
+                            State::Running => "传输中",
+                            State::Paused => "已暂停",
+                            State::Skipped => "已跳过",
+                            State::Canceling => "正在取消",
+                            State::Committing => "正在提交",
+                        };
+                        d.child(
+                            div()
+                                .h(px(BAR))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .px_3()
+                                .gap_2()
+                                .bg(rgb(p.chrome))
+                                .child(icons::icon("transfer", 14., p.text_muted))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(if transfers::is_conflict(job) {
+                                            p.warn
+                                        } else if matches!(job.state, State::Failed(_)) {
+                                            p.danger
+                                        } else {
+                                            p.text_muted
+                                        }))
+                                        .flex_1()
+                                        .truncate()
+                                        .child(format!(
+                                            "最近传输 · {} · {} · {}",
+                                            job.plan.name,
+                                            status,
+                                            theme::format_bytes(job.bytes)
+                                        )),
+                                )
+                                .child(
+                                    Button::new("show-jobs")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("查看队列")
+                                        .on_click(cx.listener(|ui, _, _, cx| {
+                                            ui.queue_visible = true;
+                                            ui.error = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    },
+                );
+        }
+        let focus = self.focus.clone();
+        let view = cx.entity();
+        root.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .when(files_w > 0., |row| {
+                    row.child(
+                        div()
+                            .debug_selector(|| "remote-sidebar".into())
+                            .w(px(files_w - files::DIVIDER))
+                            .flex_shrink_0()
+                            .min_h_0()
+                            .flex()
+                            .child(self.file_panel(files_w, cx)),
+                    )
+                    .child(self.file_divider(available, cx))
+                })
+                .child(self.terminal_workspace(focus, view, cx))
+                .when(self.snippets_visible, |row| {
+                    row.child(self.snippet_drawer(cx))
+                })
+                .when(self.monitor_visible, |row| {
+                    row.child(self.monitor_drawer(cx))
+                })
+                .when(self.ai_visible, |row| {
+                    row.child(self.ai_drawer(drawer_w, window, cx))
+                }),
+        )
+        .child(if let Some(error) = self.error {
+            div()
+                .flex()
+                .items_center()
+                .px_3()
+                .gap_3()
+                .bg(rgb(p.surface))
+                .h(px(BAR))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(rgb(p.danger))
+                        .child(error),
+                )
+                .child(
+                    Button::new("dismiss-error")
+                        .xsmall()
+                        .ghost()
+                        .label("关闭")
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.error = None;
+                            cx.notify();
+                        })),
+                )
+        } else {
+            self.history_bar(frame, width, cx)
+        })
     }
 
     fn terminal_workspace(
@@ -973,7 +1062,7 @@ impl EasyCatty {
         view: Entity<Self>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let Some(split) = self.split else {
+        let Some(split) = self.visible_split() else {
             return div()
                 .flex_1()
                 .min_w_0()
@@ -1015,7 +1104,7 @@ impl EasyCatty {
         let is_active = self.active == Some(id);
         let tab = self.tabs.iter().find(|t| t.id == id);
         let label = tab
-            .map(|t| t.label().to_owned())
+            .map(|t| self.tab_name(t))
             .unwrap_or_else(|| format!("会话 {id}"));
         let online = tab.is_some_and(|t| t.online);
         let header = div()
@@ -1133,7 +1222,7 @@ impl EasyCatty {
                 }
             }))
             .on_action(cx.listener(|ui, _: &FocusSearch, w, cx| {
-                ui.search.update(cx, |f, cx| f.focus(w, cx));
+                ui.search_output(true, w, cx);
                 cx.stop_propagation();
             }))
             .on_scroll_wheel(cx.listener(|ui, ev: &ScrollWheelEvent, _, cx| {

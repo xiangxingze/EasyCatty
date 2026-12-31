@@ -123,7 +123,7 @@ impl EasyCatty {
                                             ui.book.library()?.import(&dir.join("hosts.json"))
                                         })
                                         .and_then(|_| ui.book.refresh());
-                                    if result.is_ok() {
+                                    if result.is_ok() && ui.settings.is_none() {
                                         ui.select_host(0, w, cx);
                                         ui.book.filter = Filter::All;
                                         ui.book.group_filter = None;
@@ -188,25 +188,14 @@ impl EasyCatty {
             .gap_4()
             .child(backup)
             .child(diagnostics)
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(theme::p().border_subtle))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        Button::new("return")
-                            .debug_selector(|| "maintenance-back".into())
-                            .small()
-                            .label("返回主机库")
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.page = Page::Form;
-                                ui.error = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .when(self.settings.is_none(), |d| {
+                d.child(
+                    Button::new("return")
+                        .debug_selector(|| "maintenance-back".into())
+                        .small()
+                        .label("返回连接表单")
+                        .on_click(cx.listener(|ui, _, w, cx| ui.open_quick_connect(w, cx))),
+                )
+            })
     }
 }

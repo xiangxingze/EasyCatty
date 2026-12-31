@@ -1,7 +1,9 @@
 use crate::ssh::Transport;
-use protocol::files::{Browse, Entry, Folder, Problem, Side, TextFile, child};
+use protocol::files::{
+    Browse, Entry, FileItem, Folder, FolderAction, Problem, Side, TextFile, child,
+};
 use russh_sftp::{
-    client::error::Error,
+    client::{SftpSession, error::Error},
     protocol::{OpenFlags, StatusCode},
 };
 use std::{
@@ -185,10 +187,14 @@ pub async fn write_remote_text(
             &canon_parent,
             &format!(".easycatty-edit-{:032x}.part", rand::random::<u128>()),
         );
+        // A replacement must not expose the original content through a broader default mode.
+        let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+        attrs.permissions = Some(meta.permissions.unwrap_or(0o600) & 0o777);
         let mut output = sftp
-            .open_with_flags(
+            .open_with_flags_and_attributes(
                 tmp.clone(),
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                attrs,
             )
             .await
             .map_err(remote_error)?;
@@ -204,7 +210,11 @@ pub async fn write_remote_text(
                 return Err(Problem::Changed);
             }
             let current = sftp.symlink_metadata(&full).await.map_err(remote_error)?;
-            if current.mtime != expected_mtime {
+            if !current.is_regular()
+                || current.size != meta.size
+                || current.mtime != expected_mtime
+                || current.permissions != meta.permissions
+            {
                 return Err(Problem::Changed);
             }
             if !sftp.posix_rename(&tmp, &full).await.map_err(remote_error)? {
@@ -225,7 +235,13 @@ pub async fn write_remote_text(
 
 fn local(req: Browse) -> Result<Folder, Problem> {
     let path = local_folder(&req.path)?;
-    if let Some(name) = req.create {
+    if let Some(action) = req.action {
+        let FolderAction::NewFolder(name) = action else {
+            return Err(Problem::Invalid);
+        };
+        if !safe_name(&name) {
+            return Err(Problem::Invalid);
+        }
         fs::create_dir(path.join(name)).map_err(local_error)?;
     }
     let mut entries = vec![];
@@ -242,6 +258,14 @@ fn local(req: Browse) -> Result<Folder, Problem> {
             continue;
         }
         entries.push(Entry {
+            uid: None,
+            gid: None,
+            modified: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64),
+            mode: None,
             name,
             dir: meta.is_dir(),
             size: meta.len(),
@@ -256,19 +280,302 @@ fn local(req: Browse) -> Result<Folder, Problem> {
     })
 }
 
-async fn remote(link: Transport, req: Browse) -> Result<Folder, Problem> {
-    if req.path != "." && !remote_folder(&req.path) {
+fn remote_request_path(path: &str) -> Result<String, Problem> {
+    match path {
+        "." | "~" | "~/" => Ok(".".into()),
+        absolute if remote_folder(absolute) => Ok(absolute.into()),
+        // Relative SFTP requests start in the server's login directory.
+        home if home.strip_prefix('~').is_some_and(remote_folder) => Ok(format!(".{}", &home[1..])),
+        _ => Err(Problem::Invalid),
+    }
+}
+
+// Publish a complete copy only after verifying the source and temporary file.
+async fn copy_remote(sftp: &SftpSession, src: &str, dst: &str) -> Result<(), Problem> {
+    let before = sftp.symlink_metadata(src).await.map_err(remote_error)?;
+    if !before.is_regular() {
+        return Err(Problem::Changed);
+    }
+    let mut input = sftp.open(src).await.map_err(remote_error)?;
+    let (parent, _) = split_remote_file(dst)?;
+    let temp = child(
+        Side::Remote,
+        parent,
+        &format!(".easycatty-{:032x}.part", rand::random::<u128>()),
+    );
+    let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+    attrs.permissions = Some(before.permissions.unwrap_or(0o600) & 0o777);
+    let mut output = sftp
+        .open_with_flags_and_attributes(
+            &temp,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+            attrs,
+        )
+        .await
+        .map_err(remote_error)?;
+    let result = async {
+        let bytes = tokio::io::copy(&mut input, &mut output)
+            .await
+            .map_err(|_| Problem::Io)?;
+        output.close().await.map_err(|_| Problem::Io)?;
+        let after = sftp.symlink_metadata(src).await.map_err(remote_error)?;
+        let written = sftp.symlink_metadata(&temp).await.map_err(remote_error)?;
+        if !after.is_regular()
+            || before.size != Some(bytes)
+            || after.size != before.size
+            || after.mtime != before.mtime
+            || written.size != Some(bytes)
+        {
+            return Err(Problem::Changed);
+        }
+        sftp.rename(&temp, dst).await.map_err(remote_error)
+    }
+    .await;
+    if result.is_err() {
+        let _ = sftp.remove_file(temp).await;
+    }
+    result
+}
+
+// Check the whole selection before changing anything. Parents precede children;
+// deletion walks the same list backwards, without following links or invoking a shell.
+enum Batch<'a> {
+    Delete,
+    Paste(&'a str, bool),
+    Chmod(u32, bool),
+    Rename(&'a str),
+}
+
+async fn batch(
+    sftp: &SftpSession,
+    source: &str,
+    items: Vec<FileItem>,
+    op: Batch<'_>,
+) -> Result<(), Problem> {
+    let dest = if let Batch::Paste(path, _) = op {
+        Some(path)
+    } else {
+        None
+    };
+    let traverse = matches!(
+        op,
+        Batch::Paste(_, false) | Batch::Delete | Batch::Chmod(_, true)
+    );
+    if matches!(op,Batch::Chmod(mode, _) if mode>0o777) {
         return Err(Problem::Invalid);
     }
+    let mut targets = std::collections::HashSet::new();
+    if !remote_folder(source) || items.is_empty() || items.len() > 2000 {
+        return Err(Problem::Invalid);
+    }
+    if dest == Some(source) {
+        return Err(Problem::IntoSelf);
+    }
+    if sftp.canonicalize(source).await.map_err(remote_error)? != source {
+        return Err(Problem::Changed);
+    }
+    let mut plan = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for (n, item) in items.into_iter().enumerate() {
+        if !safe_name(&item.name) || !names.insert(item.name.clone()) {
+            return Err(Problem::Invalid);
+        }
+        let src = child(Side::Remote, source, &item.name);
+        let dst = if let Batch::Rename(pattern) = op {
+            let name = protocol::files::renamed(&item, pattern, n);
+            if !safe_name(&name) {
+                return Err(Problem::Invalid);
+            }
+            if !targets.insert(name.clone()) {
+                return Err(Problem::Exists);
+            }
+            if name == item.name {
+                continue;
+            }
+            Some(child(Side::Remote, source, &name))
+        } else {
+            dest.map(|d| child(Side::Remote, d, &item.name))
+        };
+        if let Some(target) = &dst {
+            if item.dir && target.starts_with(&format!("{src}/")) {
+                return Err(Problem::IntoSelf);
+            }
+            match sftp.symlink_metadata(target).await.map_err(remote_error) {
+                Ok(_) => return Err(Problem::Exists),
+                Err(Problem::Missing) => (),
+                Err(e) => return Err(e),
+            }
+        }
+        plan.push((src, dst, item.dir));
+    }
+    let mut index = 0;
+    while index < plan.len() {
+        let (src, dst, dir) = plan[index].clone();
+        index += 1;
+        if !remote_folder(&src) || dst.as_ref().is_some_and(|path| !remote_folder(path)) {
+            return Err(Problem::Invalid);
+        }
+        let meta = sftp.symlink_metadata(&src).await.map_err(remote_error)?;
+        if (dir && !meta.is_dir()) || (!dir && !meta.is_regular()) {
+            return Err(Problem::Changed);
+        }
+        if !traverse || !dir {
+            continue;
+        }
+        if sftp.canonicalize(&src).await.map_err(remote_error)? != src {
+            return Err(Problem::Changed);
+        }
+        for entry in sftp.read_dir(&src).await.map_err(remote_error)? {
+            let name = entry.file_name();
+            if matches!(name.as_str(), "." | "..") {
+                continue;
+            }
+            let kind = entry.file_type();
+            if !safe_name(&name) || !(kind.is_dir() || kind.is_file()) {
+                return Err(Problem::UnsupportedEntry);
+            }
+            if plan.len() >= 10_000 {
+                return Err(Problem::TooMany);
+            }
+            plan.push((
+                child(Side::Remote, &src, &name),
+                dst.as_ref().map(|d| child(Side::Remote, d, &name)),
+                kind.is_dir(),
+            ));
+        }
+    }
+    if dest.is_none() {
+        plan.reverse();
+    }
+    for (i, (src, dst, dir)) in plan.into_iter().enumerate() {
+        let result = async {
+            let (parent, _) = split_remote_file(&src)?;
+            if sftp.canonicalize(parent).await.map_err(remote_error)? != parent {
+                return Err(Problem::Changed);
+            }
+            if let Some(target) = &dst {
+                let (parent, _) = split_remote_file(target)?;
+                if sftp.canonicalize(parent).await.map_err(remote_error)? != parent {
+                    return Err(Problem::Changed);
+                }
+            }
+            match dst {
+                None if matches!(op, Batch::Chmod(..)) => {
+                    let Batch::Chmod(mode, _) = op else {
+                        unreachable!()
+                    };
+                    let meta = sftp.symlink_metadata(&src).await.map_err(remote_error)?;
+                    if (dir && !meta.is_dir()) || (!dir && !meta.is_regular()) {
+                        return Err(Problem::Changed);
+                    }
+                    let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+                    attrs.permissions =
+                        Some((meta.permissions.ok_or(Problem::Unavailable)? & 0o7000) | mode);
+                    sftp.set_metadata(src, attrs).await.map_err(remote_error)
+                }
+                Some(dst) if matches!(op, Batch::Paste(_, true) | Batch::Rename(_)) => {
+                    sftp.rename(src, dst).await.map_err(remote_error)
+                }
+                Some(dst) if dir => sftp.create_dir(dst).await.map_err(remote_error),
+                Some(dst) => copy_remote(sftp, &src, &dst).await,
+                None if dir => sftp.remove_dir(src).await.map_err(remote_error),
+                None => sftp.remove_file(src).await.map_err(remote_error),
+            }
+        }
+        .await;
+        if let Err(e) = result {
+            return Err(if i == 0 { e } else { Problem::BatchStopped });
+        }
+    }
+    Ok(())
+}
+
+async fn apply_action(
+    sftp: &russh_sftp::client::SftpSession,
+    path: &str,
+    action: FolderAction,
+) -> Result<(), Problem> {
+    use FolderAction::*;
+    let full = |name: &str| {
+        if safe_name(name) {
+            Ok(child(Side::Remote, path, name))
+        } else {
+            Err(Problem::Invalid)
+        }
+    };
+    let available = |dest: String| async move {
+        match sftp.symlink_metadata(&dest).await.map_err(remote_error) {
+            Ok(_) => Err(Problem::Exists),
+            Err(Problem::Missing) => Ok(dest),
+            Err(e) => Err(e),
+        }
+    };
+    match action {
+        NewFolder(name) => sftp
+            .create_dir(available(full(&name)?).await?)
+            .await
+            .map_err(remote_error),
+        NewFile(name) => {
+            let file = sftp
+                .open_with_flags(
+                    available(full(&name)?).await?,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                )
+                .await
+                .map_err(remote_error)?;
+            file.close().await.map_err(|_| Problem::Io)
+        }
+        Delete(items) => batch(sftp, path, items, Batch::Delete).await,
+        Paste { source, items, cut } => batch(sftp, &source, items, Batch::Paste(path, cut)).await,
+        Permissions {
+            items,
+            mode,
+            recursive,
+        } => batch(sftp, path, items, Batch::Chmod(mode, recursive)).await,
+        BatchRename { items, pattern } => batch(sftp, path, items, Batch::Rename(&pattern)).await,
+        Rename {
+            name,
+            dir,
+            new_name,
+        } => {
+            let src = full(&name)?;
+            let meta = sftp.symlink_metadata(&src).await.map_err(remote_error)?;
+            if (dir && !meta.is_dir()) || (!dir && !meta.is_regular()) {
+                return Err(Problem::Changed);
+            }
+            sftp.rename(src, available(full(&new_name)?).await?)
+                .await
+                .map_err(remote_error)
+        }
+        Pack { items, name } => crate::archive::process(sftp, path, items, &name, None).await,
+        Extract { archive, name } => {
+            crate::archive::process(
+                sftp,
+                path,
+                vec![FileItem {
+                    name: archive.clone(),
+                    dir: false,
+                }],
+                &name,
+                Some(&archive),
+            )
+            .await
+        }
+    }
+}
+
+async fn remote(link: Transport, req: Browse) -> Result<Folder, Problem> {
+    let requested = remote_request_path(&req.path)?;
     let sftp = link.sftp().await?;
-    let path = sftp.canonicalize(req.path).await.map_err(remote_error)?;
+    let path = sftp.canonicalize(requested).await.map_err(remote_error)?;
     if !remote_folder(&path) {
         return Err(Problem::Invalid);
     }
-    if let Some(name) = req.create {
-        sftp.create_dir(child(Side::Remote, &path, &name))
-            .await
-            .map_err(remote_error)?;
+    if let Some(action) = req.action {
+        if path != req.path {
+            return Err(Problem::Changed);
+        }
+        apply_action(&sftp, &path, action).await?;
     }
     let mut entries = vec![];
     for entry in sftp.read_dir(path.clone()).await.map_err(remote_error)? {
@@ -278,6 +585,10 @@ async fn remote(link: Transport, req: Browse) -> Result<Folder, Problem> {
             continue;
         }
         entries.push(Entry {
+            uid: entry.metadata().uid,
+            gid: entry.metadata().gid,
+            modified: entry.metadata().mtime.map(i64::from),
+            mode: entry.metadata().permissions.map(|n| n & 0o777),
             name,
             dir: kind.is_dir(),
             size: entry.metadata().len(),
@@ -290,13 +601,25 @@ async fn remote(link: Transport, req: Browse) -> Result<Folder, Problem> {
 }
 
 pub async fn browse(link: Transport, req: Browse) -> Result<Folder, Problem> {
-    if req.create.as_deref().is_some_and(|n| !safe_name(n)) {
-        return Err(Problem::Invalid);
-    }
     let mut folder = match req.side {
         Side::Local => tokio::task::spawn_blocking(move || local(req))
             .await
             .map_err(|_| Problem::Io)??,
+        Side::Remote
+            if matches!(
+                req.action,
+                Some(
+                    FolderAction::Paste { .. }
+                        | FolderAction::Delete(_)
+                        | FolderAction::Pack { .. }
+                        | FolderAction::Extract { .. }
+                        | FolderAction::BatchRename { .. }
+                        | FolderAction::Permissions { .. }
+                )
+            ) =>
+        {
+            remote(link, req).await?
+        }
         Side::Remote => tokio::time::timeout(Duration::from_secs(20), remote(link, req))
             .await
             .map_err(|_| Problem::Disconnected)??,
@@ -310,6 +633,16 @@ pub async fn browse(link: Transport, req: Browse) -> Result<Folder, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_root_is_not_relative_to_the_login_directory() {
+        assert_eq!(remote_request_path("/opt").unwrap(), "/opt");
+        assert_eq!(remote_request_path("~/opt").unwrap(), "./opt");
+        assert_eq!(remote_request_path("~").unwrap(), ".");
+        for bad in ["opt", "../opt", "~/../opt", "~user/opt", "/opt/./a"] {
+            assert_eq!(remote_request_path(bad), Err(Problem::Invalid));
+        }
+    }
 
     #[test]
     fn only_single_portable_components() {
@@ -348,7 +681,7 @@ mod tests {
             ticket: 1,
             side: Side::Local,
             path: tmp.path().to_str().unwrap().to_owned(),
-            create: Some("新 文件夹".into()),
+            action: Some(FolderAction::NewFolder("新 文件夹".into())),
         })
         .unwrap();
         assert_eq!(result.entries.len(), 2);
