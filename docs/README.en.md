@@ -1,16 +1,40 @@
 <a name="easycatty"></a>
 
-![EasyCatty, an SSH workspace for Windows. Illustration of a terminal showing site logs next to remote and local folders.](workspace.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/wordmark-dark.png">
+    <img src="brand/wordmark-light.png" width="320" alt="EasyCatty">
+  </picture>
+</p>
 
 <div align="center">
 
-**[Quick start](#quick-start)** · [Benchmarks](#ssh-300) · [Contribute](#contribute) · [Feedback](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [简体中文](../README.md)
+**An SSH workspace for Windows.**
+
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Benchmarks](#ssh-300) · [Contribute](#contribute) · [Feedback](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [简体中文](../README.md)
 
 </div>
 
-**EasyCatty is a local-first SSH workspace for developers and system administrators on Windows.** Keep your hosts, terminal sessions and files in one window. Host profiles stay on your PC. No cloud account or extra server agent is required.
+Compare logs from two servers, edit a configuration file and upload your changes without switching apps. EasyCatty keeps host profiles on your PC. No cloud account or extra server agent is required.
 
 **Windows x64 · Source preview · Chinese interface** — Built with Rust and GPUI. [Run from source](#quick-start) in a test environment.
+
+<a name="screenshots"></a>
+
+**Screenshots from earlier Windows builds.** The original interface and icon are shown with fictional hosts and test settings.
+
+![The host library in light mode, with host groups, login identities and favorites.](screenshots/hosts.png)
+
+<details>
+<summary>More screenshots: dark mode, identities, snippets and port forwarding</summary>
+
+| Host library in dark mode | Identities and keys |
+| :---: | :---: |
+| [![Host library in dark mode](screenshots/dark.png)](screenshots/dark.png) | [![Identities and keys](screenshots/identities.png)](screenshots/identities.png) |
+| **Command snippets** | **Port forwarding** |
+| [![Command snippets](screenshots/snippets.png)](screenshots/snippets.png) | [![Port forwarding](screenshots/forwarding.png)](screenshots/forwarding.png) |
+
+</details>
 
 ## Read logs and edit files side by side
 
@@ -93,3 +117,5 @@ In [one local benchmark](ssh-300.png), a development build of the Windows backgr
 This short Debug run used an echo server and a headless client. It did not measure GUI performance, WAN latency, SFTP throughput or long-term stability. The 300-session harness is not included. For the repository's 10-session loopback test, run `cargo test --locked -p session-host --test workspace`.
 
 </details>
+
+[EasyCatty ragdoll logo (SVG)](brand/easycatty.svg)

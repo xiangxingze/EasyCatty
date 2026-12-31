@@ -1,16 +1,40 @@
 <a name="easycatty"></a>
 
-![EasyCatty · 让服务器管理更简单。工作区示意图：终端显示站点日志，右侧同时打开终端目录和本机目录。](docs/workspace.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.png">
+    <img src="docs/brand/wordmark-light.png" width="320" alt="EasyCatty">
+  </picture>
+</p>
 
 <div align="center">
 
-**[快速上手](#quick-start)**　·　[性能实测](#ssh-300)　·　[参与开发](#contribute)　·　[反馈与建议](https://github.com/xiangxingze/EasyCatty/issues/new/choose)　·　[English](docs/README.en.md)
+**让服务器管理更简单。**
+
+[快速上手](#quick-start)　·　[界面实拍](#screenshots)　·　[性能实测](#ssh-300)　·　[参与开发](#contribute)　·　[反馈与建议](https://github.com/xiangxingze/EasyCatty/issues/new/choose)　·　[English](docs/README.en.md)
 
 </div>
 
-**EasyCatty 是为开发者和运维人员设计的 Windows SSH 工作台。** 在同一个窗口里管理主机、并排查看终端、编辑配置和传输文件。主机资料保存在本机，不需要云账号，也不用在服务器上安装 EasyCatty。
+**EasyCatty 是一款 Windows SSH 工作台。** 你可以并排查看两台服务器的日志，在同一个窗口里编辑配置、传输文件。主机资料保存在本机，无需注册云账号，也不用在服务器上安装 EasyCatty。
 
-**Windows x64 · 源码预览**　使用 Rust 和 GPUI 构建。当前提供[源码试用方式](#build)，欢迎在测试环境中体验。
+**Windows x64 · 源码预览**　使用 Rust 和 GPUI 构建。欢迎在测试环境中[从源码运行](#build)。
+
+<a name="screenshots"></a>
+
+**Windows 历史开发版实拍** · 以下截图使用虚构主机和测试配置，保留了当时的界面和旧图标。
+
+![浅色主机库：按分组查找主机，查看登录身份和收藏状态。](docs/screenshots/hosts.png)
+
+<details>
+<summary>查看更多实拍：深色主机库、身份与密钥、命令片段、端口转发</summary>
+
+| 深色主机库 | 身份与密钥 |
+| :---: | :---: |
+| [![深色主机库](docs/screenshots/dark.png)](docs/screenshots/dark.png) | [![身份与密钥](docs/screenshots/identities.png)](docs/screenshots/identities.png) |
+| **命令片段** | **端口转发** |
+| [![命令片段](docs/screenshots/snippets.png)](docs/screenshots/snippets.png) | [![端口转发](docs/screenshots/forwarding.png)](docs/screenshots/forwarding.png) |
+
+</details>
 
 ## 一边看日志，一边改配置
 
@@ -60,8 +84,6 @@ cargo build --locked -p desktop -p session-host --bins
 
 <details>
 <summary>怎么确认接回的是同一个 Shell？</summary>
-
-![托盘接回流程示意：关闭窗口前后，原 Shell 的进程号不变。](docs/session-flow.png)
 
 1. 在 Linux 测试机的 Bash 中输入 `ec_check=$$; echo "$ec_check"`，记住输出的 Shell 进程号。
 2. 关闭窗口时选择 **保留会话并关闭窗口**，然后从系统托盘选择 **接回工作区**。
@@ -121,7 +143,7 @@ cargo build --locked -p desktop -p session-host --bins
 
 ## 文档与历史记录
 
-[配置恢复](docs/RECOVERY.md) · [v1 使用手册](docs/USER-GUIDE.md) · [早期路线图](docs/ROADMAP.md)
+[配置恢复](docs/RECOVERY.md) · [v1 使用手册](docs/USER-GUIDE.md) · [早期路线图](docs/ROADMAP.md) · [布偶猫标志（SVG）](docs/brand/easycatty.svg)
 
 以下资料按当时版本归档。当前版本的功能和入口请以本页及公开源码为准。
 
