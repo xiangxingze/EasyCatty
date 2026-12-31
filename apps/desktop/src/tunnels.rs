@@ -284,7 +284,7 @@ impl EasyCatty {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .font_family("Consolas")
+                                                .font_family(crate::theme::MONO)
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(theme::p().text))
@@ -293,7 +293,7 @@ impl EasyCatty {
                                 )
                                 .child(
                                     div()
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::MONO)
                                         .text_xs()
                                         .text_color(rgb(theme::p().text_muted))
                                         .child(format!(
@@ -386,7 +386,7 @@ impl EasyCatty {
                                 .child(
                                     div()
                                         .truncate()
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::MONO)
                                         .text_xs()
                                         .text_color(rgb(theme::p().text_muted))
                                         .child(item.rule.summary()),

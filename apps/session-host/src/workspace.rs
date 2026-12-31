@@ -2,7 +2,7 @@ use crate::{SharedTerminal, Terminal, demo_loop, ssh};
 use protocol::{Connection, Input, Request, SessionId, Tab, Update};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
-    net::windows::named_pipe::NamedPipeServer,
+    io::{AsyncRead, AsyncWrite},
     sync::{Mutex, mpsc},
     task::JoinHandle,
     time,
@@ -37,6 +37,7 @@ impl Workspace {
         self.sessions.is_empty()
     }
 
+    #[cfg(windows)]
     pub fn tray_items(&self) -> Vec<crate::tray::Item> {
         self.sessions
             .iter()
@@ -166,7 +167,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub async fn serve(&mut self, pipe: NamedPipeServer) -> io::Result<()> {
+    pub async fn serve(&mut self, pipe: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()> {
         let (mut reader, mut writer) = tokio::io::split(pipe);
         let (tx, mut rx) = mpsc::channel(128);
         // Do not cancel a partially read message on a timer tick.
@@ -580,6 +581,26 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn embedded_transport_opens_a_form_and_ends_cleanly() {
+        let (mut ui, backend) = tokio::io::duplex(64 * 1024);
+        let mut host = Workspace::default();
+        let client = async {
+            assert!(matches!(
+                protocol::receive::<Update>(&mut ui).await.unwrap(),
+                Update::Form(None)
+            ));
+            protocol::send(&mut ui, &Request::End).await.unwrap();
+        };
+        time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(host.serve(backend), client);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn tray_choice_restores_the_same_terminal_after_a_gap() {
         let mut ws = Workspace::default();

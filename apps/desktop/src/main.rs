@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod clipboard;
 mod editor;
@@ -30,11 +30,11 @@ use tokio::sync::mpsc;
 // Preserve layout, authentication and disconnection events in order. The host
 // only snapshots the active viewport and never holds a screen lock during IO.
 async fn bridge(
-    pid: u32,
+    pipe: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     mut requests: mpsc::Receiver<Request>,
     updates: async_channel::Sender<Update>,
 ) -> io::Result<()> {
-    let (mut reader, mut writer) = tokio::io::split(protocol::pipe::connect(pid)?);
+    let (mut reader, mut writer) = tokio::io::split(pipe);
     let read = async {
         loop {
             let update = protocol::receive(&mut reader).await?;
@@ -117,7 +117,7 @@ pub(crate) struct EasyCatty {
 }
 
 impl EasyCatty {
-    pub(crate) fn new(pid: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(_pid: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = mpsc::channel(128);
         let (updates, events) = async_channel::bounded(3);
         std::thread::spawn(move || {
@@ -125,7 +125,19 @@ impl EasyCatty {
                 .enable_all()
                 .build()
                 .unwrap();
-            let _ = rt.block_on(bridge(pid, rx, updates));
+            #[cfg(windows)]
+            let _ = rt
+                .block_on(async move { bridge(protocol::pipe::connect(_pid)?, rx, updates).await });
+            #[cfg(unix)]
+            rt.block_on(async move {
+                // Keep the same bounded wire protocol without a socket or a second executable.
+                let mut host = session_host::workspace::Workspace::default();
+                let (ui, backend) = tokio::io::duplex(64 * 1024);
+                tokio::select! {
+                    _ = host.serve(backend) => {},
+                    _ = bridge(ui, rx, updates) => {},
+                }
+            });
         });
         // Start IPC immediately, but don't touch the profile until the first frame.
         cx.defer_in(window, move |_, window, cx| {
@@ -702,7 +714,7 @@ impl Render for EasyCatty {
                             )
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::MONO)
                                     .text_xs()
                                     .text_color(rgb(theme::p().text))
                                     .child(format!(
@@ -746,7 +758,7 @@ impl Render for EasyCatty {
                 let key_mode = jump_host
                     .and_then(|h| self.book.identity_by_id(h.identity))
                     .is_some_and(|i| !i.key_path.is_empty());
-                let has_saved = jump_host.is_some_and(|h| h.remembered);
+                let has_saved = cfg!(windows) && jump_host.is_some_and(|h| h.remembered);
                 let mut card = theme::card_chrome(500.)
                     .child(
                         div()
@@ -772,7 +784,7 @@ impl Render for EasyCatty {
                             )
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::MONO)
                                     .text_xs()
                                     .text_color(rgb(theme::p().text))
                                     .child(format!(
@@ -1149,6 +1161,7 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 fn main() {
+    #[cfg(windows)]
     let Some(pid) = std::env::args().nth(1).and_then(|s| s.parse::<u32>().ok()) else {
         // Double-clicking desktop.exe starts the host, which launches its own UI child.
         if let Ok(path) = std::env::current_exe() {
@@ -1160,6 +1173,9 @@ fn main() {
         }
         return;
     };
+    #[cfg(unix)]
+    let pid = std::process::id();
+    #[cfg(windows)]
     if protocol::pipe::verify_host_image(pid).is_err() {
         std::process::exit(2);
     }
@@ -1179,7 +1195,7 @@ fn main() {
                 window_min_size: Some(size(px(900.), px(580.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("EasyCatty".into()),
-                    appears_transparent: true,
+                    appears_transparent: cfg!(windows),
                     ..Default::default()
                 }),
                 ..Default::default()

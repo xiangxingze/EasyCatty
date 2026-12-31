@@ -289,7 +289,7 @@ impl EasyCatty {
                                 .rounded_full()
                                 .bg(rgba(theme::p().danger_bg))
                                 .text_color(rgb(theme::p().danger))
-                                .font_family("Consolas")
+                                .font_family(crate::theme::MONO)
                                 .truncate()
                                 .child(theme::dot(theme::p().danger))
                                 .child(format!("日志: {name}")),
@@ -326,7 +326,7 @@ impl EasyCatty {
                     .child(
                         div()
                             .px_1()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_muted))
                             .child(format!("{:.0}px", self.font_size)),
@@ -613,7 +613,12 @@ impl EasyCatty {
         let is_local = self.current().is_some_and(|t| t.local);
         let is_logging = self.current().and_then(|t| t.log_file.as_ref()).is_some();
         let title = if is_local {
-            "本机终端 (ConPTY) · 后台托管".into()
+            (if cfg!(windows) {
+                "本机终端 (ConPTY) · 后台托管"
+            } else {
+                "本机终端 · Unix PTY"
+            })
+            .into()
         } else {
             self.current()
                 .and_then(|t| t.connection.as_ref())
@@ -695,7 +700,7 @@ impl EasyCatty {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_muted))
                             .child(title),
@@ -1002,7 +1007,7 @@ impl EasyCatty {
                     }))
                     .child(
                         div()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .font_weight(if is_active {
                                 FontWeight::SEMIBOLD
@@ -1177,7 +1182,7 @@ impl EasyCatty {
         if text.is_empty() {
             return;
         }
-        let mut face = font("Consolas");
+        let mut face = font(crate::theme::MONO);
         if style.bold {
             face.weight = FontWeight::BOLD;
         }

@@ -1,12 +1,15 @@
 //! DPAPI is used in the current Windows user's scope, never machine scope.
 use crate::library::{Host, Result};
+#[cfg(windows)]
 use std::{ptr, slice};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{
         CRYPT_INTEGER_BLOB as Blob, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     },
 };
+#[cfg(windows)]
 use zeroize::Zeroize;
 
 pub fn seal(h: &Host, value: &str) -> Result<Vec<u8>> {
@@ -19,6 +22,13 @@ pub fn open(h: &Host, bytes: &[u8]) -> Result<String> {
 
 const ERROR: &str = "系统凭据不可用。请手动输入，或明确选择忘记凭据。";
 
+// No persistent secrets until the platform keychain is integrated.
+#[cfg(unix)]
+fn convert(_: &Host, _: &[u8], _: bool) -> Result<Vec<u8>> {
+    Err(ERROR)
+}
+
+#[cfg(windows)]
 fn convert(h: &Host, data: &[u8], seal: bool) -> Result<Vec<u8>> {
     if data.is_empty() || data.len() > 65536 {
         return Err(ERROR);

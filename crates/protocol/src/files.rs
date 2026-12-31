@@ -78,7 +78,10 @@ impl Problem {
 
 pub fn child(side: Side, parent: &str, name: &str) -> String {
     match side {
+        #[cfg(windows)]
         Side::Local => format!("{}\\{name}", parent.trim_end_matches(['\\', '/'])),
+        #[cfg(unix)]
+        Side::Local => format!("{}/{name}", parent.trim_end_matches('/')),
         Side::Remote => format!("{}/{name}", parent.trim_end_matches('/')),
     }
 }

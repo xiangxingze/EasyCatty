@@ -6,8 +6,7 @@ use russh_sftp::{
 };
 use std::{
     fs, io,
-    os::windows::fs::MetadataExt,
-    path::{Component, Path, Prefix},
+    path::{Component, Path},
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,15 +69,32 @@ pub fn safe_name(name: &str) -> bool {
             && stem.ends_with(|c: char| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')))
 }
 
+// Reject all Windows reparse points, not only symlinks.
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(unix)]
+    meta.file_type().is_symlink()
+}
+
 pub fn local_folder(path: &str) -> Result<&Path, Problem> {
     let root = Path::new(path);
-    if path.len() > 4096
-        || !root.is_absolute()
-        || !matches!(root.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+    if path.len() > 4096 || !root.is_absolute() {
+        return Err(Problem::Invalid);
+    }
+    let mut parts = root.components();
+    #[cfg(windows)]
+    if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
     {
         return Err(Problem::Invalid);
     }
-    for part in root.components().skip(2) {
+    if parts.next() != Some(Component::RootDir) {
+        return Err(Problem::Invalid);
+    }
+    for part in parts {
         match part {
             Component::Normal(name) if safe_name(name.to_str().ok_or(Problem::Invalid)?) => {}
             _ => return Err(Problem::Invalid),
@@ -86,7 +102,7 @@ pub fn local_folder(path: &str) -> Result<&Path, Problem> {
     }
     for dir in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let meta = fs::symlink_metadata(dir).map_err(local_error)?;
-        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        if !meta.is_dir() || is_link(&meta) {
             return Err(Problem::Invalid);
         }
     }
@@ -238,7 +254,7 @@ fn local(req: Browse) -> Result<Folder, Problem> {
             continue;
         }
         let meta = entry.metadata().map_err(local_error)?;
-        if meta.file_attributes() & 0x400 != 0 || !(meta.is_dir() || meta.is_file()) {
+        if is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
             continue;
         }
         entries.push(Entry {
@@ -340,14 +356,31 @@ mod tests {
         assert!(split_remote_file("/etc/../passwd").is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn local_paths_use_unix_roots_and_reject_linked_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = root.to_str().unwrap();
+        assert!(local_folder(path).is_ok());
+        assert_eq!(child(Side::Local, "/", "file"), "/file");
+        std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+        assert!(local_folder(&child(Side::Local, path, "alias")).is_err());
+        assert!(local_folder(&format!("{path}/..")).is_err());
+    }
+
     #[test]
     fn local_list_and_create_use_only_the_selected_folder() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("数据 1.txt"), b"abc").unwrap();
+        #[cfg(unix)]
+        let path = tmp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let path = tmp.path();
         let result = local(Browse {
             ticket: 1,
             side: Side::Local,
-            path: tmp.path().to_str().unwrap().to_owned(),
+            path: path.to_str().unwrap().to_owned(),
             create: Some("新 文件夹".into()),
         })
         .unwrap();

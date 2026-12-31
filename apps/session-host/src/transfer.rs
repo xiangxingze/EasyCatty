@@ -7,7 +7,6 @@ use protocol::{
 use russh_sftp::{client::SftpSession, protocol::OpenFlags};
 use std::{
     io,
-    os::windows::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -217,7 +216,7 @@ fn commit(job: &Job) -> Result<()> {
 
 async fn local_stat(path: &str) -> Result<Option<(u64, std::time::SystemTime)>> {
     match fs::symlink_metadata(path).await {
-        Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => {
+        Ok(m) if m.is_file() && !is_link(&m) => {
             Ok(Some((m.len(), m.modified().map_err(local_error)?)))
         }
         Ok(_) => Err(Problem::Invalid),

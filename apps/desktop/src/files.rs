@@ -354,7 +354,7 @@ impl EasyCatty {
                                                 .then(|| child(Side::Remote, &folder.path, &name));
                                             row.child(
                                                 div()
-                                                    .font_family("Consolas")
+                                                    .font_family(crate::theme::MONO)
                                                     .text_xs()
                                                     .text_color(rgb(theme::p().text_dim))
                                                     .child(theme::format_bytes(entry.size)),

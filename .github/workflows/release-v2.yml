@@ -1,0 +1,217 @@
+name: Build & Release EasyCatty
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - id: version
+        name: Check workspace version and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid workspace version"; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    name: Build ${{ matrix.platform }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { os: macos-15, platform: macos-arm64, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, platform: macos-x64, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NAME: EasyCatty-${{ needs.version.outputs.version }}-${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Set up native Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV
+          test "$(rustc -vV | tr -d '\r' | awk '/^host:/{print $2}')" = "$TARGET"
+          mkdir dist
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config libclang-dev libssl-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev
+      - name: Prepare macOS SDK and icon tools
+        if: runner.os == 'macOS'
+        run: |
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-isysroot $(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          command -v rsvg-convert >/dev/null || brew install librsvg
+      - name: Test protocol and session engine
+        run: cargo test --locked --release -p protocol -p session-host --lib
+      - name: Package Windows installer and portable pair
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kits = Join-Path "${env:ProgramFiles(x86)}" 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem "$kits\*\x64\fxc.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw "The Windows SDK shader compiler (fxc.exe) is missing" }
+          $env:GPUI_FXC_PATH = $fxc.FullName
+          cargo build --locked --release -p desktop -p session-host --bins
+          if ($LASTEXITCODE) { throw "Windows build failed" }
+          $env:EASYCATTY_PAYLOAD_DIR = (Resolve-Path 'target/release').Path
+          cargo build --locked --release -p installer --bin installer
+          if ($LASTEXITCODE) { throw "Installer build failed" }
+          $pair = @('target/release/session-host.exe', 'target/release/desktop.exe')
+          $setup = Get-Item 'target/release/installer.exe'
+          $payload = (Get-Item -LiteralPath $pair | Measure-Object -Property Length -Sum).Sum
+          if ($setup.Length -lt $payload) { throw "Missing embedded application payload" }
+          Copy-Item $setup.FullName "dist/$env:NAME-setup.exe"
+          Compress-Archive -LiteralPath $pair -DestinationPath "dist/$env:NAME-portable.zip"
+      - name: Build native desktop with embedded session engine
+        if: runner.os != 'Windows'
+        run: cargo build --locked --release -p desktop --bin desktop
+      - name: Check and package Linux executable
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$NAME"
+          install -m 755 target/release/desktop "$NAME/EasyCatty"
+          file "$NAME/EasyCatty" | grep 'ELF 64-bit.*x86-64'
+          ldd "$NAME/EasyCatty" | tee "$RUNNER_TEMP/libraries.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/libraries.txt"; then exit 1; fi
+          cp docs/brand/easycatty.svg "$NAME/"
+          tar -czf "dist/$NAME.tar.gz" "$NAME"
+      - name: Package macOS application and disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="staging/EasyCatty.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" EasyCatty.iconset
+          install -m 755 target/release/desktop "$app/Contents/MacOS/EasyCatty"
+          lipo "$app/Contents/MacOS/EasyCatty" -verify_arch "$(uname -m)"
+          plist="$app/Contents/Info.plist"
+          plutil -create xml1 "$plist"
+          plutil -insert CFBundleIdentifier -string com.github.xiangxingze.easycatty "$plist"
+          plutil -insert CFBundleExecutable -string EasyCatty "$plist"
+          plutil -insert CFBundleName -string EasyCatty "$plist"
+          plutil -insert CFBundlePackageType -string APPL "$plist"
+          plutil -insert CFBundleShortVersionString -string "$VERSION" "$plist"
+          plutil -insert CFBundleVersion -string "$VERSION" "$plist"
+          plutil -insert CFBundleIconFile -string EasyCatty.icns "$plist"
+          plutil -insert NSHighResolutionCapable -bool YES "$plist"
+          plutil -lint "$plist"
+          for size in 16 32 128 256 512; do
+            base="EasyCatty.iconset/icon_${size}x${size}"
+            rsvg-convert -w "$size" -h "$size" docs/brand/easycatty.svg -o "$base.png"
+            rsvg-convert -w "$((size*2))" -h "$((size*2))" docs/brand/easycatty.svg -o "$base@2x.png"
+          done
+          iconutil -c icns EasyCatty.iconset -o "$app/Contents/Resources/EasyCatty.icns"
+          # Local integrity signature only. Not Developer ID signed or notarized.
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ln -s /Applications staging/Applications
+          hdiutil create -volname EasyCatty -srcfolder staging -format UDZO "dist/$NAME.dmg"
+          hdiutil verify "dist/$NAME.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  bundle:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    env:
+      PREFIX: EasyCatty-${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: EasyCatty-${{ needs.version.outputs.version }}-*
+          path: dist
+          merge-multiple: true
+      - name: Require every package and generate SHA-256 checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          files=("$PREFIX-windows-x64-setup.exe" "$PREFIX-windows-x64-portable.zip"
+                 "$PREFIX-linux-x64.tar.gz" "$PREFIX-macos-arm64.dmg" "$PREFIX-macos-x64.dmg")
+          for f in "${files[@]}"; do
+            test -s "$f" || { echo "::error::Missing $f"; exit 1; }
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          {
+            echo "### $PREFIX — preview builds"
+            echo 'Download the **-all** artifact for all five packages and SHA256SUMS.'
+            echo 'Windows: run session-host.exe from the extracted portable pair, or use the unsigned installer.'
+            echo 'Linux: extract the tarball and run EasyCatty on a graphical desktop with Vulkan and CJK fonts.'
+            echo 'macOS: choose the DMG for your CPU. Ad hoc signature only; no Developer ID or notarization.'
+            echo 'Linux and macOS keep sessions while minimized. Credentials are not saved on these platforms.'
+            echo
+            sed 's/^/    /' SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EasyCatty-${{ needs.version.outputs.version }}-all
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, bundle]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: EasyCatty-${{ needs.version.outputs.version }}-all
+          path: dist
+      - name: Create a draft for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --title "EasyCatty $GITHUB_REF_NAME" --generate-notes \
+            --notes "Preview builds: Windows binaries are unsigned. macOS is ad hoc signed only, not notarized. Check SHA256SUMS and test before publishing." \
+            EasyCatty-* SHA256SUMS

@@ -14,8 +14,14 @@ impl EasyCatty {
             _ => None,
         });
         format!(
-            "EasyCatty {} windows-x64\nlibrary={database}\nlast_login_error={:?}\ntransfer_error={transfer:?}\n",
+            "EasyCatty {} {}-{}\nlibrary={database}\nlast_login_error={:?}\ntransfer_error={transfer:?}\n",
             env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            if cfg!(target_arch = "x86_64") {
+                "x64"
+            } else {
+                std::env::consts::ARCH
+            },
             self.last_failure
         )
     }
@@ -49,10 +55,16 @@ impl EasyCatty {
                     .bg(rgb(theme::p().canvas))
                     .border_1()
                     .border_color(rgb(theme::p().border_subtle))
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MONO)
                     .text_xs()
                     .text_color(rgb(theme::p().text_muted))
-                    .child(r"资料目录：%LOCALAPPDATA%\EasyCatty"),
+                    .child(if cfg!(windows) {
+                        r"资料目录：%LOCALAPPDATA%\EasyCatty".to_owned()
+                    } else {
+                        Library::local_dir()
+                            .map(|dir| format!("资料目录：{}", dir.display()))
+                            .unwrap_or_else(|_| "资料目录不可用".to_owned())
+                    }),
             );
         if let Err(reason) = self.book.library() {
             backup = backup
@@ -154,7 +166,7 @@ impl EasyCatty {
                     .bg(rgb(theme::p().canvas))
                     .border_1()
                     .border_color(rgb(theme::p().border_subtle))
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MONO)
                     .text_xs()
                     .text_color(rgb(theme::p().text_muted))
                     .child(self.diagnostics()),

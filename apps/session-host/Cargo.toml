@@ -16,6 +16,10 @@ russh = { version = "=0.67.1", default-features = false, features = ["ring", "ci
 rand = "0.10"
 tempfile = "3"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "termios"] }
+rustix-openpty = "0.2"
+
 [[test]]
 name = "reattach"
 harness = false

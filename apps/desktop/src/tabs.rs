@@ -364,6 +364,7 @@ impl EasyCatty {
                 .items_center()
                 .h_full()
                 .flex_shrink_0()
+                .when(cfg!(unix), |controls| controls.hidden())
                 .child(
                     div()
                         .id("win-min")
@@ -419,7 +420,12 @@ impl EasyCatty {
                         if let Some(c) = &t.connection {
                             format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port)
                         } else if t.local {
-                            "本地终端 · PowerShell".into()
+                            (if cfg!(windows) {
+                                "本地终端 · PowerShell"
+                            } else {
+                                "本地终端"
+                            })
+                            .into()
                         } else {
                             "离线演示".into()
                         }
@@ -444,7 +450,7 @@ impl EasyCatty {
                             .bg(rgb(theme::p().canvas))
                             .border_1()
                             .border_color(rgb(theme::p().border_subtle))
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_muted))
                             .child(target),
@@ -515,8 +521,16 @@ impl EasyCatty {
                             .debug_selector(|| "detach".into())
                             .small()
                             .primary()
-                            .label("保留会话并关闭窗口")
-                            .on_click(|_, w, _| w.remove_window()),
+                            .label(if cfg!(windows) { "保留会话并关闭窗口" } else { "保留会话并最小化" })
+                            .on_click(cx.listener(|ui, _, w, cx| {
+                                if cfg!(windows) {
+                                    w.remove_window();
+                                } else {
+                                    ui.closing = None;
+                                    w.minimize_window();
+                                    cx.notify();
+                                }
+                            })),
                     )
                     .child(
                         Button::new("end-all")

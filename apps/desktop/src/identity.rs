@@ -243,7 +243,7 @@ impl EasyCatty {
                                 .child(
                                     div()
                                         .truncate()
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::MONO)
                                         .text_xs()
                                         .text_color(rgb(theme::p().text_muted))
                                         .child(format!("{}  ·  关联 {} 台主机", i.user, used)),
@@ -350,7 +350,7 @@ impl EasyCatty {
             .child(theme::alert("原主机指纹与输入不同，连接已阻止"))
             .child(
                 div()
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MONO)
                     .text_sm()
                     .text_color(rgb(theme::p().text))
                     .child(format!("{} : {}", old.host, old.port)),
@@ -365,7 +365,7 @@ impl EasyCatty {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MONO)
                     .text_xs()
                     .child(
                         div()
@@ -428,6 +428,14 @@ impl EasyCatty {
 
     pub fn credential_actions(&self, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().items_center().gap_2();
+        if cfg!(unix) {
+            return row.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::p().text_dim))
+                    .child("凭据仅用于本次登录，不保存到磁盘。"),
+            );
+        }
         let Some(h) = self.saved_target(cx) else {
             return row.child(
                 div()

@@ -232,7 +232,7 @@ impl EasyCatty {
                             .child(icons::icon("file", 15., theme::p().accent_text))
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::MONO)
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme::p().text))
@@ -274,7 +274,7 @@ impl EasyCatty {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .font_family("Consolas")
+                    .font_family(crate::theme::MONO)
                     .child(Input::new(&ed.text).h_full()),
             )
             .child(

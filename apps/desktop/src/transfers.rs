@@ -81,7 +81,7 @@ impl EasyCatty {
                         )
                         .child(
                             div()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::MONO)
                                 .text_xs()
                                 .text_color(rgb(theme::p().text_muted))
                                 .child(target),
@@ -98,7 +98,7 @@ impl EasyCatty {
                         .bg(rgb(theme::p().canvas))
                         .border_1()
                         .border_color(rgb(theme::p().border_subtle))
-                        .font_family("Consolas")
+                        .font_family(crate::theme::MONO)
                         .text_xs()
                         .text_color(rgb(theme::p().text))
                         .max_h(px(260.))
@@ -392,7 +392,7 @@ impl EasyCatty {
                         )
                         .child(
                             div()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::MONO)
                                 .text_xs()
                                 .text_color(rgb(theme::p().text_muted))
                                 .child(format!(

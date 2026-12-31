@@ -150,7 +150,12 @@ impl EasyCatty {
                 if let Some(c) = &t.connection {
                     format!("{} @ {} : {}", c.target.user, c.target.host, c.target.port)
                 } else if t.local {
-                    "本地终端 · PowerShell".into()
+                    (if cfg!(windows) {
+                        "本地终端 · PowerShell"
+                    } else {
+                        "本地终端"
+                    })
+                    .into()
                 } else {
                     "离线演示".into()
                 }
@@ -195,7 +200,7 @@ impl EasyCatty {
                     )
                     .child(
                         div()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_muted))
                             .child(target),
@@ -223,7 +228,7 @@ impl EasyCatty {
                             .bg(rgb(theme::p().canvas))
                             .border_1()
                             .border_color(rgb(theme::p().border_subtle))
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .child(text.replace('\t', "⇥").replace('\n', "↵\n")),
                     )

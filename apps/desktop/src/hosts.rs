@@ -610,7 +610,7 @@ impl EasyCatty {
                             } else {
                                 rgb(theme::p().elevated).into()
                             })
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(if active {
                                 theme::p().accent_text
@@ -698,7 +698,7 @@ impl EasyCatty {
                         )
                         .child(
                             div()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::MONO)
                                 .text_xs()
                                 .text_color(rgb(if active {
                                     theme::p().accent_text
@@ -910,7 +910,7 @@ impl EasyCatty {
                     )
                     .child(
                         div()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_dim))
                             .child(concat!("v", env!("CARGO_PKG_VERSION"))),
@@ -1524,7 +1524,7 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_xs()
                             .text_color(rgb(tone_fg))
@@ -1566,7 +1566,7 @@ impl EasyCatty {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::MONO)
                                     .text_xs()
                                     .text_color(rgb(theme::p().text_muted))
                                     .child(h.label()),
@@ -1698,7 +1698,7 @@ impl EasyCatty {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_xs()
                             .text_color(rgb(tone_fg))
@@ -1735,7 +1735,7 @@ impl EasyCatty {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::MONO)
                             .text_xs()
                             .text_color(rgb(theme::p().text_muted))
                             .child(h.label()),

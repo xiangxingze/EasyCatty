@@ -89,13 +89,7 @@ impl Host {
 
 impl Library {
     pub fn local_dir() -> Result<std::path::PathBuf> {
-        let root = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .ok_or(READ)?;
-        let dir = root.join("EasyCatty");
-        std::fs::create_dir_all(&dir).map_err(|_| WRITE)?;
-        Ok(dir)
+        protocol::data_dir().map_err(|_| WRITE)
     }
 
     pub fn local() -> Result<Self> {

@@ -2,6 +2,14 @@ use gpui::{App, Div, FontWeight, Hsla, ParentElement, Styled, div, px, rgb, rgba
 use gpui_component::{Theme, ThemeMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const MONO: &str = if cfg!(windows) {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+
 pub struct Palette {
     pub canvas: u32,
     pub chrome: u32,
@@ -179,9 +187,11 @@ fn apply_current(cx: &mut App) {
         cx,
     );
     let theme = Theme::global_mut(cx);
-    theme.font_family = "Microsoft YaHei UI".into();
+    if cfg!(windows) {
+        theme.font_family = "Microsoft YaHei UI".into();
+    }
     theme.font_size = px(13.5);
-    theme.mono_font_family = "Consolas".into();
+    theme.mono_font_family = MONO.into();
     theme.mono_font_size = px(13.);
     theme.radius = px(7.);
     theme.radius_lg = px(10.);

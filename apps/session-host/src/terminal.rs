@@ -14,7 +14,6 @@ use protocol::{BACKGROUND, Direction, Input, Screen, Size, Span, Style, View};
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
-    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::mpsc;
@@ -130,10 +129,7 @@ struct SessionLogger {
 
 impl SessionLogger {
     fn start(session_id: u64, label: &str) -> io::Result<Self> {
-        let root = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let dir = root.join("EasyCatty").join("logs");
+        let dir = protocol::data_dir()?.join("logs");
         fs::create_dir_all(&dir)?;
         let safe: String = label
             .chars()

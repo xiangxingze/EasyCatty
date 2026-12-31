@@ -8,6 +8,33 @@ pub mod files;
 pub mod pipe;
 pub mod tunnels;
 
+/// Private profile and terminal logs must never fall back to a shared temp directory.
+pub fn data_dir() -> io::Result<std::path::PathBuf> {
+    use std::{env, fs::DirBuilder, path::PathBuf};
+    #[cfg(windows)]
+    let root = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let root =
+        env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let dir = root
+        .filter(|p| p.is_absolute())
+        .ok_or(io::ErrorKind::NotFound)?
+        .join("EasyCatty");
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&dir)?;
+    Ok(dir)
+}
+
 const VERSION: u8 = 10;
 pub const BACKGROUND: u32 = 0x1c1f26;
 const MAX_FRAME: usize = 3 * 1024 * 1024;
