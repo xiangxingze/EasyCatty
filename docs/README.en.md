@@ -1,19 +1,43 @@
-# EasyCatty
+<a name="easycatty"></a>
 
-[简体中文](../README.md) · [Report a bug](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) · [Suggest a change](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml) · [Contribute](#contribute)
+![EasyCatty, an SSH workspace for Windows. Illustration of a terminal showing site logs next to remote and local folders.](workspace.png)
 
-**Close the window. Keep the shell.** EasyCatty is a local-first SSH client for Windows x64, built with Rust and GPUI. Its background process owns the SSH connections, so closing the desktop window doesn't have to end your sessions.
+<div align="center">
 
-- Import hosts from your SSH config, group them, and reuse login identities.
-- Split the terminal horizontally or vertically to compare two sessions.
-- Open the SFTP sidebar alongside the terminal to transfer files or edit remote UTF-8 text.
-- Keep connections, transfers and port forwarding running in the background. Reopen a session from the Windows system tray.
+**[Quick start](#quick-start)** · [Benchmarks](#ssh-300) · [Contribute](#contribute) · [Feedback](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [简体中文](../README.md)
 
-No cloud account or extra server agent is required. The original connection and local background process must stay alive. Reconnecting after a dropped connection or a PC restart starts a new shell.
+</div>
 
-## Try it from source
+**EasyCatty is a local-first SSH workspace for developers and system administrators on Windows.** Keep your hosts, terminal sessions and files in one window. Host profiles stay on your PC. No cloud account or extra server agent is required.
 
-This is a **source preview** with a Chinese interface. Use a test environment with Git, stable Rust (x64 MSVC), Visual Studio C++ Build Tools and the Windows SDK. In PowerShell:
+**Windows x64 · Source preview · Chinese interface** — Built with Rust and GPUI. [Run from source](#quick-start) in a test environment.
+
+## Read logs and edit files side by side
+
+Suppose `web-01` and `web-02` serve the same site, but only one has a new configuration. Open both sessions in a split view and compare the logs. Once you spot the difference, open the SFTP sidebar for that host and edit `site.conf` without leaving the terminal.
+
+### Hosts and terminals
+
+- Import hosts from your local SSH config. Find them by group, tag or favorite. Reuse login identities and configure jump hosts.
+- Split tabs horizontally or vertically. Keep local PowerShell next to a remote shell and preview multiline pastes before sending them.
+- Search terminal history, save command snippets and manage port forwarding.
+
+### Files alongside the shell
+
+- The SFTP sidebar reuses the active SSH connection. Browse the remote directory above the local folder, and edit remote UTF-8 text files up to 512 KiB.
+- Upload or download files, track progress, cancel a transfer or retry a failed one. Existing files are not overwritten by default.
+
+### Close the window, keep the shell
+
+Choose **保留会话并关闭窗口** (Keep sessions) when closing the window. The background process keeps connections, transfers and port forwarding running. Choose **接回工作区** (Restore workspace) from the Windows system tray to return to the original shell.
+
+This requires the original SSH connection and local background process to stay alive. If the connection drops, the background process exits or the PC restarts, logging in again starts a new shell.
+
+<a name="quick-start"></a>
+
+## Quick start
+
+Install Git, stable Rust (x64 MSVC), Visual Studio C++ Build Tools and the Windows SDK. Run in PowerShell:
 
 ```powershell
 git clone https://github.com/xiangxingze/EasyCatty.git
@@ -24,21 +48,48 @@ cargo build --locked -p desktop -p session-host --bins
 
 Keep `desktop.exe` and `session-host.exe` from the same build together.
 
-1. Choose **快速连接** (Quick connect), enter the test host details and its independently verified SHA256 host key fingerprint, then sign in.
-2. In Bash, run `ec_check=$$; echo "$ec_check"`. Note the shell's process ID.
-3. Close the window with **保留会话并关闭窗口** (Keep sessions). From the tray, choose **接回工作区** (Restore workspace).
-4. In the original tab, run `echo "$ec_check $$"`. Both numbers should match the original PID.
+- **No server handy?** Choose **本地终端** (Local terminal) to open PowerShell and try split panes and terminal search.
+- **Connect to a test server.** Choose **快速连接** (Quick connect). Enter the host, port, username and independently verified SHA256 host key fingerprint. Select **核对指纹并连接** and sign in.
+- **Transfer a file.** Open **SFTP** on a host that supports it. Open a folder on each side and try uploading and downloading a small test file.
 
-No server handy? Run `cargo test --locked -p session-host --test reattach` for an offline test that replaces the desktop client 20 times.
+<details>
+<summary>How can I tell whether this is the same shell?</summary>
 
-## How did 300 sessions behave?
+1. In Bash, run `ec_check=$$; echo "$ec_check"` and note the shell's process ID.
+2. Close the window with **保留会话并关闭窗口**. From the tray, select **接回工作区**.
+3. In the original tab, run `echo "$ec_check $$"`. Both numbers should match the original PID.
+
+</details>
+
+<a name="contribute"></a>
+
+## Help shape EasyCatty
+
+Try the split view and file sidebar at 150% display scaling. Can you read the full paths? When you close the sidebar, which terminal receives keyboard input? A short report with window dimensions and steps to reproduce can help even if you don't write Rust.
+
+[Report a bug](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) · [Suggest a change](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml) · [Pick a first task](../CONTRIBUTING.md#first-task) · [Help maintain a module](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)
+
+We're exploring how to find the right host among many tabs, surface host metrics without crowding the terminal and make AI-suggested commands easy to review. **Host monitoring and an AI assistant are not part of the current public source.**
+
+The [GPUI desktop](../apps/desktop/src) and [session host](../apps/session-host/src) communicate through [local named pipes](../crates/protocol/src/pipe.rs). To test 20 desktop replacements offline, run `cargo test --locked -p session-host --test reattach`. See the [contribution guide](../CONTRIBUTING.md#checks) for more checks. Redact all identifying information before posting examples.
+
+<a name="ssh-300"></a>
+
+## Performance and reliability
+
+| Test | Recorded result |
+| --- | --- |
+| [Session reattachment](M1-ACCEPTANCE.md) | The original shell and task kept their process IDs across 20 headless client replacements. |
+| [SFTP transfer](M4.md) | A 1 GiB file matched byte for byte after both upload and download. |
+| [Session retention](ssh-300.png) | All 300 loopback sessions returned the correct markers before and after the idle period. |
+
+<details>
+<summary>300-session benchmark: chart, method and limits</summary>
+
+![300 loopback SSH connections, 600 correct replies across two rounds.](ssh-300.png)
 
 In [one local benchmark](ssh-300.png), a development build of the Windows background process established 300 loopback SSH connections **sequentially** in 5.646 s. All stayed connected for 75.963 s. Every session returned its own marker both before and after 65 s of idle time: **600/600 correct replies**.
 
 This short Debug run used an echo server and a headless client. It did not measure GUI performance, WAN latency, SFTP throughput or long-term stability. The 300-session harness is not included. For the repository's 10-session loopback test, run `cargo test --locked -p session-host --test workspace`.
 
-## Contribute
-
-Try the split view and file sidebar at 100% and 150% display scaling. Can you reach the path controls and return focus to the intended terminal? [Report what you observed](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) with redacted examples. Never post credentials, host details or raw logs.
-
-For code changes, start with the [desktop](../apps/desktop/src), [session host](../apps/session-host/src) or [shared protocol](../crates/protocol/src). Keep each PR focused on one problem and describe what you tested. To help maintain a module, [introduce your first task](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml).
+</details>

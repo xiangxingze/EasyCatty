@@ -1,50 +1,47 @@
 <a name="easycatty"></a>
 
-![EasyCatty · 关掉窗口，留住 SSH 会话。流程示意：窗口关闭前与托盘接回后，Bash 的进程号相同。](docs/session-flow.png)
+![EasyCatty · 让服务器管理更简单。工作区示意图：终端显示站点日志，右侧同时打开终端目录和本机目录。](docs/workspace.png)
 
-[从源码试用](#quick-start) · [300 条连接实测](#ssh-300) · [参与开发](CONTRIBUTING.md#first-task) · [反馈与建议](https://github.com/xiangxingze/EasyCatty/issues/new/choose) · [English](docs/README.en.md)
+<div align="center">
 
-**EasyCatty 是一款本地优先的 Windows SSH 客户端。** 关闭窗口时选择保留会话，稍后从系统托盘接回原来的 Shell，继续看日志、改配置、传文件。界面使用 Rust 和 GPUI 编写，连接由独立的后台进程管理。
+**[快速上手](#quick-start)**　·　[性能实测](#ssh-300)　·　[参与开发](#contribute)　·　[反馈与建议](https://github.com/xiangxingze/EasyCatty/issues/new/choose)　·　[English](docs/README.en.md)
 
-## 一个窗口，从登录到传文件
+</div>
 
-| 你想做的事 | 在 EasyCatty 里 |
-| --- | --- |
-| 找到上次用的服务器 | 从本机 SSH 配置导入主机，按分组、标签或收藏查找；多台主机可以共用一个登录身份。 |
-| 对照两台机器的输出 | 打开两个会话，左右或上下分屏。一边跟踪日志，一边检查配置；粘贴多行内容前可以核对目标。 |
-| 边看终端边改文件 | 展开 **SFTP** 侧栏，复用当前 SSH 连接。浏览终端目录、编辑远端 UTF-8 文本，或在本机与服务器之间传文件。 |
-| 连接需要跳板机的主机 | 在主机配置里选择跳板机。需要端口转发时，可以保存规则并在会话中启停。 |
-| 先关窗口，稍后回来 | 选择 **保留会话并关闭窗口**。后台继续管理连接和传输；从 Windows 托盘选择 **接回工作区**，或直接选一个会话。 |
+**EasyCatty 是为开发者和运维人员设计的 Windows SSH 工作台。** 在同一个窗口里管理主机、并排查看终端、编辑配置和传输文件。主机资料保存在本机，不需要云账号，也不用在服务器上安装 EasyCatty。
 
-不需要云账号，也不需要在服务器上安装 EasyCatty。**接回的前提是后台进程和原连接仍在**。电脑重启、后台进程退出或 SSH 连接断开后，重新登录不会恢复原 Shell。
+**Windows x64 · 源码预览**　使用 Rust 和 GPUI 构建。当前提供[源码试用方式](#build)，欢迎在测试环境中体验。
 
-<a name="ssh-300"></a>
+## 一边看日志，一边改配置
 
-## 300 条 SSH 连接同时在线，切换后还能响应吗？
+假设同一套站点部署在 `web-01` 和 `web-02` 上，其中一台刚改过配置。打开两个会话，选 **左右分屏** 对照日志。找到差异后，在对应会话展开 **SFTP**，就能打开终端目录里的 `site.conf`，不用再启动一个文件传输客户端。
 
-这次本机测试中，后台进程用 **5.646 秒** 逐条建立 300 条 SSH 连接，随后保持全部在线 **75.963 秒**。测试程序逐个切换会话、发送不同的标记，空闲 65 秒后再测一轮。**600 次回显均来自预期会话，退出后 300 条连接全部释放。**
+### 找到主机，选对会话
 
-[![Windows x64 本机回环测试：逐条建连共 5.646 秒，连续 77 次采样均有 300 条连接，两轮回显 P95 分别为 31.613 和 31.195 毫秒。](docs/ssh-300.png)](docs/ssh-300.png)
+- **主机库**：从本机 SSH 配置导入常用主机，按分组、标签和收藏查找。多台主机可以复用同一登录身份，也可以指定跳板机。
+- **终端工作区**：在标签页间切换，或左右、上下分屏。把本机 PowerShell 放在服务器终端旁边，粘贴多行命令时先预览并核对目标。
+- **日常操作**：搜索历史输出、保存常用命令片段，或为需要访问的服务配置端口转发。
 
-这是一次开发版 `session-host` 的短时回环测试，不是公开分支的性能保证。测试不覆盖 300 台服务器同时握手、图形界面渲染、SFTP 吞吐或长时间稳定性。
+### 终端与文件同屏
 
-<details>
-<summary>测试方法、计时口径与内存占用</summary>
+- **浏览和编辑**：复用当前 SSH 连接。侧栏上方浏览终端目录，下方打开本机目录。可直接编辑不超过 512 KiB 的远端 UTF-8 文本。
+- **双向传输**：选好源文件和目标目录后上传或下载。传输队列显示进度，支持取消和重试。遇到同名文件时，不会默认覆盖。
 
-- **环境**：Windows x64，Debug 构建。测试程序代替图形界面，后台进程为每条连接完成 SSH 握手、认证和终端通道申请。本机 SSH 服务只回显标记，不执行 Shell 命令。全部连接建立后停止监听，不允许补连。
-- **计时**：5.646 秒从开始逐条建连算起，75.963 秒从全部在线算到第二轮检查完成。折线图按测试进程启动时间采集 Windows 客户端连接数，首次和末次采到 300 条相隔 74.87 秒。
-- **回显**：从请求切换会话到收齐匹配的终端帧，包含切换和进程间通信，不是网络往返时间。两轮各 300 次，P50 分别为 15.682 和 15.667 毫秒。
-- **内存**：仅统计后台进程。空闲前 60 秒的工作集中位数为 45.86 MiB，私有提交量中位数为 686.82 MiB；全程峰值分别为 75.60 和 686.88 MiB。两项口径不同，不能相加。
+### 关掉窗口，留住工作现场
 
-这次 300 路测试使用的专用程序尚未收录在仓库。想验证会话隔离，可以先跑已有的 [10 路 SSH 回环测试](apps/session-host/tests/workspace.rs)，[命令见贡献指南](CONTRIBUTING.md#checks)。
+选择 **保留会话并关闭窗口**，后台进程会继续管理 SSH 连接、传输和端口转发。回来后，从 Windows 托盘选择 **接回工作区**，或直接选择一个标签，继续使用原来的 Shell。
 
-</details>
+这依赖本机后台进程和原 SSH 连接持续运行。断网导致连接中断、退出后台或重启电脑后，重新登录会开启新的 Shell。
 
 <a name="quick-start"></a>
 
-## 从源码试用
+## 快速上手
 
-当前提供 **Windows x64 源码预览**。请在测试环境中使用。准备 Git、Rust stable（MSVC x64 工具链）、Visual Studio C++ 生成工具和 Windows SDK，在 PowerShell 中运行：
+<a name="build"></a>
+
+### 从源码运行
+
+准备 Git、Rust stable（MSVC x64 工具链）、Visual Studio C++ 生成工具和 Windows SDK。在 PowerShell 中运行：
 
 ```powershell
 git clone https://github.com/xiangxingze/EasyCatty.git
@@ -55,31 +52,78 @@ cargo build --locked -p desktop -p session-host --bins
 
 `session-host.exe` 管理连接并启动界面程序 `desktop.exe`。请将同一次构建的两个程序放在同一目录。
 
-### 试一次：接回的是原来的 Shell 吗？
+### 第一次打开
 
-1. 在 **快速连接** 中填写测试主机、端口和用户名，填入从可信渠道核实的完整 `SHA256:` 服务器公钥指纹，点 **核对指纹并连接**，按提示登录。
-2. 在 Linux 测试机的 Bash 中输入 `ec_check=$$; echo "$ec_check"`，记住输出的 Shell 进程号。
-3. 关闭窗口时选择 **保留会话并关闭窗口**，然后从系统托盘选择 **接回工作区**。
-4. 在原标签输入 `echo "$ec_check $$"`。如果显示两个相同的进程号，且都与第 2 步一致，原 Shell 和它的临时变量都还在。
+- **手边没有服务器**：点 **本地终端** 打开 PowerShell，试试标签切换、分屏和历史搜索。
+- **连接测试服务器**：点 **快速连接**，填写地址、端口和用户名。通过可信渠道取得完整的 `SHA256:` 服务器公钥指纹，填入后点 **核对指纹并连接**，按提示登录。
+- **传一个文件**：在测试会话中展开 **SFTP**，分别打开终端目录和本机目录。点本机文件旁的 **上传**，或点终端文件旁的 **下载**。
 
-没有测试服务器？运行 `cargo test --locked -p session-host --test reattach`，用离线测试检查后台进程经历 20 次界面替换后能否保留输入。它不需要登录凭据，也不测试真实 SSH。
+<details>
+<summary>怎么确认接回的是同一个 Shell？</summary>
 
-## 一起维护 EasyCatty
+![托盘接回流程示意：关闭窗口前后，原 Shell 的进程号不变。](docs/session-flow.png)
 
-不用先学 Rust。告诉我们哪个操作让你停下来找按钮，或在另一台电脑上复现一个问题，就能帮到项目。
+1. 在 Linux 测试机的 Bash 中输入 `ec_check=$$; echo "$ec_check"`，记住输出的 Shell 进程号。
+2. 关闭窗口时选择 **保留会话并关闭窗口**，然后从系统托盘选择 **接回工作区**。
+3. 在原标签输入 `echo "$ec_check $$"`。如果显示两个相同的进程号，且都与第 1 步一致，原 Shell 和它的临时变量都还在。
 
-| 我想…… | 从这里开始 |
+</details>
+
+<a name="contribute"></a>
+
+## 一起打磨 EasyCatty
+
+**第一次参与，不必先会 Rust。** 试着在 150% 显示缩放下打开分屏和文件侧栏。路径能看全吗？收起侧栏后，键盘输入落在哪个终端？一份写清窗口尺寸、操作步骤和预期结果的反馈就很有价值。
+
+[报告问题](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml) · [提出体验建议](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml) · [挑一个小任务](CONTRIBUTING.md#first-task) · [参与长期维护](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)
+
+### 接下来想解决的问题
+
+- **多主机工作区**：标签很多时，怎样更快地找到目标主机，避免把操作发错窗口？
+- **主机状态**：怎样在不挤占终端空间的前提下，让人及时注意到资源和网络变化？
+- **AI 运维助手**：怎样让用户看清建议命令的目标、执行前的审查步骤和执行结果？
+
+这些是讨论中的方向。主机监控与 AI 助手尚未包含在当前公开源码中。
+
+### 开发者入口
+
+[桌面界面](apps/desktop/src) 负责主机库、终端交互和文件侧栏。[会话进程](apps/session-host/src) 负责 SSH、传输与托盘。两者通过[本机命名管道](crates/protocol/src/pipe.rs)通信，所以关闭图形窗口不必断开连接。
+
+从[贡献指南](CONTRIBUTING.md)查看模块分工、复测命令和 PR 要求。无需服务器即可运行 `cargo test --locked -p session-host --test reattach`，检查替换界面进程 20 次后输入是否保留。
+
+<a name="ssh-300"></a>
+
+## 性能与可靠性
+
+| 验证场景 | 已记录的结果 |
 | --- | --- |
-| 反馈一个能复现的问题 | [提交问题](https://github.com/xiangxingze/EasyCatty/issues/new?template=bug.yml)，说明操作步骤、预期和实际结果。 |
-| 让一项操作更顺手 | [提个建议](https://github.com/xiangxingze/EasyCatty/issues/new?template=feature.yml)，举一个日常使用的例子。 |
-| 做第一次贡献 | [挑个小任务](CONTRIBUTING.md#first-task)，或[帮忙复测已有问题](https://github.com/xiangxingze/EasyCatty/issues)。 |
-| 持续跟进一个模块 | [介绍想维护的方向](https://github.com/xiangxingze/EasyCatty/issues/new?template=maintenance.yml)，从一次复测、代码审查或文档修订开始。 |
+| [后台接回](docs/M1-ACCEPTANCE.md) | 本机回环 SSH 测试中，替换无界面客户端 20 次，原 Shell 和任务进程保持不变。 |
+| [文件传输](docs/M4.md) | 通过 SFTP 上传、下载 1 GiB 测试文件，两次逐字节比对一致。 |
+| [多会话保活](docs/ssh-300.png) | 本机回环测试中，300 条连接同时在线 75.963 秒，600 次回显全部匹配。 |
 
-## 文档与验证记录
+<details>
+<summary>展开 300 路 SSH 测试图、方法与内存占用</summary>
 
-[使用手册](docs/USER-GUIDE.md) · [恢复指南](docs/RECOVERY.md) · [路线图](docs/ROADMAP.md)
+这次本机测试中，后台进程用 **5.646 秒** 逐条建立 300 条 SSH 连接，随后保持全部在线 **75.963 秒**。测试程序逐个切换会话、发送不同的标记，空闲 65 秒后再测一轮。**600 次回显均来自预期会话，退出后 300 条连接全部释放。**
 
-以下记录按当时版本归档，部分界面名称和入口可能与当前源码不同。
+[![Windows x64 本机回环测试：逐条建连共 5.646 秒，连续 77 次采样均有 300 条连接，两轮回显 P95 分别为 31.613 和 31.195 毫秒。](docs/ssh-300.png)](docs/ssh-300.png)
+
+这是一次开发版 `session-host` 的短时回环测试，不是公开分支的性能保证。测试不覆盖 300 台服务器同时握手、图形界面渲染、SFTP 吞吐或长时间稳定性。
+
+- **环境**：Windows x64，Debug 构建。测试程序代替图形界面，后台进程为每条连接完成 SSH 握手、认证和终端通道申请。本机 SSH 服务只回显标记，不执行 Shell 命令。全部连接建立后停止监听，不允许补连。
+- **计时**：5.646 秒从开始逐条建连算起，75.963 秒从全部在线算到第二轮检查完成。折线图按测试进程启动时间采集 Windows 客户端连接数，首次和末次采到 300 条相隔 74.87 秒。
+- **回显**：从请求切换会话到收齐匹配的终端帧，包含切换和进程间通信，不是网络往返时间。两轮各 300 次，P50 分别为 15.682 和 15.667 毫秒。
+- **内存**：仅统计后台进程。空闲前 60 秒的工作集中位数为 45.86 MiB，私有提交量中位数为 686.82 MiB；全程峰值分别为 75.60 和 686.88 MiB。两项口径不同，不能相加。
+
+这次 300 路测试使用的专用程序尚未收录在仓库。想验证会话隔离，可以先跑已有的 [10 路 SSH 回环测试](apps/session-host/tests/workspace.rs)，[命令见贡献指南](CONTRIBUTING.md#checks)。
+
+</details>
+
+## 文档与历史记录
+
+[配置恢复](docs/RECOVERY.md) · [v1 使用手册](docs/USER-GUIDE.md) · [早期路线图](docs/ROADMAP.md)
+
+以下资料按当时版本归档。当前版本的功能和入口请以本页及公开源码为准。
 
 - <a name="stage-1"></a>[单会话登录与接回](docs/M1-ACCEPTANCE.md) — 终端输入、指纹核对、窗口替换
 - <a name="stage-2"></a>[主机与身份](docs/M2.md) — 搜索、凭据、身份绑定
